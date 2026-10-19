@@ -23,6 +23,7 @@ inventoryRoutes.post('/warehouses', managersOnly, inventoryController.createWare
 inventoryRoutes.get('/warehouses/:id', warehouseOps, inventoryController.getWarehouse);
 inventoryRoutes.patch('/warehouses/:id', managersOnly, inventoryController.updateWarehouse);
 inventoryRoutes.post('/warehouses/:id/receive', managersOnly, inventoryController.receive);
+inventoryRoutes.post('/warehouses/:id/purchase', managersOnly, inventoryController.purchase);
 inventoryRoutes.post('/warehouses/:id/issue', warehouseOps, inventoryController.issue);
 inventoryRoutes.post('/warehouses/:id/return', warehouseOps, inventoryController.returnStock);
 inventoryRoutes.post('/warehouses/:id/adjust', managersOnly, inventoryController.adjust);

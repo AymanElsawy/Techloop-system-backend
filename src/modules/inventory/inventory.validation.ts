@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MovementType } from './inventory.types.js';
+import { ProductUnit } from '../products/product.types.js';
 
 export const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid id');
 
@@ -49,6 +50,39 @@ export const receiveSchema = z.object({
   notes: optionalText(500),
 });
 
+// فاتورة شراء: lines may be new products and may come from several suppliers.
+export const purchaseSchema = z.object({
+  items: z
+    .array(
+      z
+        .object({
+          productId: objectId.optional(),
+          // A product not in the system yet; created with this supplier as its main one.
+          newProduct: z
+            .object({
+              name: z.string().trim().min(2).max(120),
+              price: z.number().nonnegative(), // سعر البيع
+              unit: z.enum(ProductUnit).nullish(),
+            })
+            .optional(),
+          supplierId: objectId,
+          quantity: z.number().int().positive(),
+          unitCost: z.number().nonnegative(),
+        })
+        .refine((i) => !i.productId !== !i.newProduct, 'Pick a product or add a new one'),
+    )
+    .min(1)
+    .refine((items) => {
+      const keys = items.flatMap((i) => (i.productId ? [`${i.productId}:${i.supplierId}`] : []));
+      return new Set(keys).size === keys.length;
+    }, 'Duplicate product'),
+  // Paid now per supplier; a supplier left out is paid in full.
+  payments: z
+    .array(z.object({ supplierId: objectId, paidAmount: z.number().nonnegative() }))
+    .optional(),
+  notes: optionalText(500),
+});
+
 export const transferSchema = z.object({
   repId: objectId,
   items: itemsSchema,
@@ -85,6 +119,7 @@ export type StockItemInput = z.infer<typeof itemsSchema>;
 export type CreateWarehouseInput = z.infer<typeof createWarehouseSchema>;
 export type UpdateWarehouseInput = z.infer<typeof updateWarehouseSchema>;
 export type ReceiveInput = z.infer<typeof receiveSchema>;
+export type PurchaseInput = z.infer<typeof purchaseSchema>;
 export type TransferInput = z.infer<typeof transferSchema>;
 export type AdjustInput = z.infer<typeof adjustSchema>;
 export type WarehouseTransferInput = z.infer<typeof warehouseTransferSchema>;

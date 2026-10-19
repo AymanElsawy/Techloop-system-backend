@@ -21,5 +21,7 @@ treasuryRoutes.get('/cash-box', authorize(UserRole.SALES_REP), treasuryControlle
 treasuryRoutes.get('/entries', withReps, treasuryController.listEntries);
 treasuryRoutes.post('/entries', withReps, treasuryController.createEntry);
 treasuryRoutes.patch('/entries/:id/cancel', withReps, treasuryController.cancelEntry);
+treasuryRoutes.post('/count', managersOnly, treasuryController.count);
+treasuryRoutes.get('/ledger', managersOnly, treasuryController.ledger);
 treasuryRoutes.get('/cheques', managersOnly, treasuryController.listCheques);
 treasuryRoutes.patch('/cheques/:id', managersOnly, treasuryController.setChequeStatus);

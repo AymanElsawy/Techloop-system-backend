@@ -20,6 +20,7 @@ const CompanyModel = model(
       taxNumber: { type: String, default: null }, // الرقم الضريبي
       commercialRegister: { type: String, default: null }, // السجل التجاري
       footer: { type: String, default: null }, // printed at the bottom of every document
+      logo: { type: String, default: null }, // data URL (PNG/JPEG), printed in the header
     },
     {
       timestamps: true,
@@ -50,6 +51,12 @@ const companySchema = z.object({
   taxNumber: text(50),
   commercialRegister: text(50),
   footer: text(500),
+  // shortcut: logo kept inline as a data URL (~300 KB max), move to file storage if it grows.
+  logo: z
+    .string()
+    .max(420_000) // 300 KB as base64 + prefix
+    .regex(/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/)
+    .nullish(),
 });
 
 const getCompany = () =>

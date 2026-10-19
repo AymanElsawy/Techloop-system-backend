@@ -30,11 +30,15 @@ export const depositFields = {
   chequeStatusBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 } as const;
 
-/** Money leaving the treasury box. BANK_DEPOSIT only moves it to the bank (total unchanged). */
+/**
+ * Money leaving the treasury box. BANK_DEPOSIT only moves it to the bank (total unchanged).
+ * ADJUSTMENT (تسوية جرد) is signed: counted − system balance, so it can add money too.
+ */
 export enum TreasuryEntryType {
   EXPENSE = 'EXPENSE', // مصروف
   WITHDRAWAL = 'WITHDRAWAL', // سحب (صاحب الشركة)
   BANK_DEPOSIT = 'BANK_DEPOSIT', // إيداع في البنك
+  ADJUSTMENT = 'ADJUSTMENT', // تسوية جرد
 }
 
 export enum TreasuryEntryStatus {

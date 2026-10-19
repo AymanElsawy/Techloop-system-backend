@@ -5,6 +5,7 @@ import type {
   AdjustInput,
   CreateWarehouseInput,
   ListMovementsFilters,
+  PurchaseInput,
   ReceiveInput,
   StockItemInput,
   TransferInput,
@@ -320,6 +321,58 @@ export async function receiveStock(id: string, input: ReceiveInput, actor: UserD
   );
   await notifyWarehouse(STOCK_ADDED, warehouse._id, actor);
   return movement;
+}
+
+/**
+ * فاتورة شراء: one form that may add new products and mix suppliers. Saved as one receipt per
+ * supplier, since supplier debt and statements are per supplier. Everything is checked before
+ * anything is written.
+ */
+export async function purchase(id: string, input: PurchaseInput, actor: UserDocument) {
+  await findActiveWarehouse(id);
+  const supplierIds = [...new Set(input.items.map((i) => i.supplierId))];
+  await Promise.all(supplierIds.map(findActiveSupplier));
+  const existing = [...new Set(input.items.flatMap((i) => (i.productId ? [i.productId] : [])))];
+  if ((await ProductModel.countDocuments({ _id: { $in: existing } })) !== existing.length)
+    throw new AppError(400, 'One or more products not found');
+  const paidOf = (supplierId: string) =>
+    input.payments?.find((p) => p.supplierId === supplierId)?.paidAmount;
+  for (const s of supplierIds) {
+    const lines = input.items.filter((i) => i.supplierId === s);
+    const total = round2(lines.reduce((sum, i) => sum + i.quantity * round2(i.unitCost), 0));
+    const paid = paidOf(s);
+    if (paid != null && round2(paid) > total)
+      throw new AppError(400, 'Paid amount exceeds the total cost');
+  }
+
+  const items = [];
+  for (const { newProduct, productId, ...line } of input.items) {
+    const product =
+      productId ?? (await ProductModel.create({ ...newProduct, supplier: line.supplierId })).id;
+    items.push({ ...line, productId: product as string });
+  }
+  // ponytail: not one transaction; a failure mid-way keeps the receipts already saved.
+  const movements = [];
+  for (const supplierId of supplierIds) {
+    const lines = items.filter((i) => i.supplierId === supplierId);
+    movements.push(
+      await receiveStock(
+        id,
+        {
+          supplierId,
+          items: lines.map(({ productId, quantity, unitCost }) => ({
+            productId,
+            quantity,
+            unitCost,
+          })),
+          paidAmount: paidOf(supplierId),
+          notes: input.notes,
+        },
+        actor,
+      ),
+    );
+  }
+  return movements;
 }
 
 /** The rep must be attached to this warehouse. */

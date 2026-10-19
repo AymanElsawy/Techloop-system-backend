@@ -10,6 +10,7 @@ const treasuryEntrySchema = new Schema(
     amount: { type: Number, required: true },
     paymentMethod: { type: String, enum: Object.values(PaymentMethod), required: true }, // taken from
     category: { type: String, default: null }, // EXPENSE only, e.g. "بنزين"
+    counted: { type: Number, default: null }, // ADJUSTMENT only: what the manager actually counted
     notes: { type: String, default: null },
     createdBy: { type: Types.ObjectId, ref: 'User', required: true },
     // Rep expense (مصروف مندوب): paid from the rep's cash box. PENDING until a manager accepts it

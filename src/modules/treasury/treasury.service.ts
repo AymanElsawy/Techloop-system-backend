@@ -8,9 +8,11 @@ import {
   TreasuryEntryType,
 } from './treasury.types.js';
 import type {
+  CountInput,
   CreateDepositInput,
   CreateEntryInput,
   CreateRepExpenseInput,
+  LedgerFilters,
   ListEntriesFilters,
 } from './treasury.validation.js';
 import { InvoiceModel } from '../invoices/invoice.model.js';
@@ -178,7 +180,8 @@ async function outflowsByMethod() {
   const take = (method: string, amount: number) =>
     out.set(method, round2((out.get(method) ?? 0) + amount));
   for (const e of entries) {
-    take(e._id.method, e.total);
+    // An adjustment is signed (counted − balance): a positive one adds money.
+    take(e._id.method, e._id.type === TreasuryEntryType.ADJUSTMENT ? -e.total : e.total);
     // A bank deposit only moves the money into the bank bucket.
     if (e._id.type === TreasuryEntryType.BANK_DEPOSIT) take(PaymentMethod.BANK_TRANSFER, -e.total);
   }
@@ -271,7 +274,10 @@ export async function getSummary() {
     }))
     .filter((m) => m.total !== 0 || m.count > 0);
   return {
-    total: round2(byMethod.reduce((sum, m) => sum + m.total, 0)),
+    // Real money only: an uncashed cheque is listed in byMethod but is not money yet.
+    total: round2(
+      byMethod.filter((m) => m.method !== PaymentMethod.CHEQUE).reduce((s, m) => s + m.total, 0),
+    ),
     byMethod,
     pendingByRep: reps
       .map((rep) => ({
@@ -283,8 +289,8 @@ export async function getSummary() {
 }
 
 /**
- * Records a handover: the selected payments leave the rep's cash box, enter the treasury,
- * and only now reduce each customer's debt.
+ * Records a handover: the selected payments leave the rep's cash box and enter the treasury.
+ * The customer's debt already went down when the money was collected; only `pending` changes.
  * ponytail: no transaction; the conditional updates only touch entries that are still pending,
  * and the deposit total is taken from what was actually updated.
  */
@@ -367,12 +373,14 @@ const depositRefs = [{ path: 'rep receivedBy', select: 'name' }];
 /** Reps only see their own handovers. */
 export function listDeposits(repId: string | undefined, actor: UserDocument) {
   const rep = isManager(actor) ? repId : actor.id;
-  return DepositModel.find(rep ? { rep } : {})
-    // Raw id arrays: clients expect populated `payments` / `expenses` (details only).
-    .select('-invoices -collections -expenses')
-    .sort({ createdAt: -1 })
-    .limit(300) // ponytail: fixed cap, add paging when needed
-    .populate(depositRefs);
+  return (
+    DepositModel.find(rep ? { rep } : {})
+      // Raw id arrays: clients expect populated `payments` / `expenses` (details only).
+      .select('-invoices -collections -expenses')
+      .sort({ createdAt: -1 })
+      .limit(300) // ponytail: fixed cap, add paging when needed
+      .populate(depositRefs)
+  );
 }
 
 export async function getDeposit(id: string, actor: UserDocument) {
@@ -526,4 +534,189 @@ export async function setChequeStatus(
     },
   );
   return { id: doc.id as string, kind, chequeStatus: doc.chequeStatus };
+}
+
+/**
+ * جرد: the manager counts one bucket (or sets its opening balance). The difference from the
+ * system balance is booked as a signed ADJUSTMENT, so the balance matches what is really there.
+ * A count that matches is still saved (amount 0): it shows when the bucket was last checked.
+ */
+export async function countBucket(input: CountInput, actor: UserDocument) {
+  const { byMethod } = await getSummary();
+  const balance = byMethod.find((m) => m.method === input.paymentMethod)?.total ?? 0;
+  const counted = round2(input.counted);
+  const last = await TreasuryEntryModel.findOne().sort({ number: -1 }).select('number');
+  const entry = await TreasuryEntryModel.create({
+    number: (last?.number ?? 0) + 1,
+    type: TreasuryEntryType.ADJUSTMENT,
+    amount: round2(counted - balance),
+    counted,
+    paymentMethod: input.paymentMethod,
+    notes: input.notes,
+    createdBy: actor._id,
+  });
+  return entry.populate(entryRefs);
+}
+
+export type LedgerRow = {
+  date: Date;
+  title: string;
+  party: string | null;
+  method: string;
+  amount: number; // + in, − out
+  balance: number; // running balance of the shown buckets, after this row
+  ref: { type: 'DEPOSIT' | 'INVOICE' | 'COLLECTION' | 'SUPPLIER' | 'MOVEMENT'; id: string } | null;
+};
+
+type Named = { _id: Types.ObjectId; name?: string } | null;
+type DepositRef = { _id: Types.ObjectId; number: number; createdAt: Date; rep: Named } | null;
+
+const ENTRY_TITLES: Record<TreasuryEntryType, string> = {
+  [TreasuryEntryType.EXPENSE]: 'مصروف',
+  [TreasuryEntryType.WITHDRAWAL]: 'سحب',
+  [TreasuryEntryType.BANK_DEPOSIT]: 'إيداع في البنك',
+  [TreasuryEntryType.ADJUSTMENT]: 'تسوية جرد',
+};
+
+/**
+ * حركة الخزنة: every movement of real money (cash, Vodafone, bank) with a running balance.
+ * Cheques show up only once cashed (into the bank). Same sources as getSummary(), so the last
+ * balance equals the summary total. Newest first.
+ * shortcut: built in memory from all documents; move to an aggregation if it gets slow (tens of thousands of rows).
+ */
+export async function getLedger({ method, from, to }: LedgerFilters) {
+  const inTreasury = { depositStatus: { $ne: DepositStatus.PENDING } };
+  const depositRef = {
+    path: 'deposit',
+    select: 'number createdAt rep',
+    populate: { path: 'rep', select: 'name' },
+  };
+  const since = { createdAt: { $gte: SUPPLIER_OUTFLOWS_FROM } };
+  const [invoices, collections, entries, supplierPayments, receipts] = await Promise.all([
+    InvoiceModel.find({ status: InvoiceStatus.ACTIVE, paidAmount: { $gt: 0 }, ...inTreasury })
+      .select('invoiceNumber customer paidAmount paymentMethod chequeNumber chequeStatus chequeStatusAt deposit depositedAt createdAt')
+      .populate([{ path: 'customer', select: 'name' }, depositRef])
+      .lean(),
+    CollectionModel.find({ status: CollectionStatus.ACTIVE, ...inTreasury })
+      .select('receiptNumber customer amount paymentMethod chequeNumber chequeStatus chequeStatusAt deposit depositedAt createdAt')
+      .populate([{ path: 'customer', select: 'name' }, depositRef])
+      .lean(),
+    TreasuryEntryModel.find({ status: TreasuryEntryStatus.ACTIVE, ...inTreasury })
+      .populate([{ path: 'rep', select: 'name' }, depositRef])
+      .lean(),
+    SupplierPaymentModel.find({ status: SupplierPaymentStatus.ACTIVE, ...since })
+      .populate({ path: 'supplier', select: 'name' })
+      .lean(),
+    MovementModel.find({ type: MovementType.RECEIVE, paidAmount: { $gt: 0 }, ...since })
+      .select('number supplier paidAmount createdAt')
+      .populate({ path: 'supplier', select: 'name' })
+      .lean(),
+  ]);
+
+  const rows: Omit<LedgerRow, 'balance'>[] = [];
+  // A handover is one row per bucket, not one per receipt.
+  const handovers = new Map<string, Omit<LedgerRow, 'balance'>>();
+  const payments = [
+    ...invoices.map((i) => ({ ...i, kind: 'INVOICE' as const, no: i.invoiceNumber, amount: i.paidAmount })),
+    ...collections.map((c) => ({ ...c, kind: 'COLLECTION' as const, no: c.receiptNumber, amount: c.amount })),
+  ];
+  for (const p of payments) {
+    const customer = (p.customer as Named)?.name ?? null;
+    if (p.paymentMethod === PaymentMethod.CHEQUE) {
+      if (p.chequeStatus !== ChequeStatus.CLEARED) continue; // not money yet, or bounced
+      rows.push({
+        date: p.chequeStatusAt ?? p.createdAt,
+        title: `شيك اتصرف${p.chequeNumber ? ` ${p.chequeNumber}` : ''}`,
+        party: customer,
+        method: PaymentMethod.BANK_TRANSFER,
+        amount: p.amount,
+        ref: { type: p.kind, id: String(p._id) },
+      });
+      continue;
+    }
+    const method = p.paymentMethod ?? PaymentMethod.CASH;
+    const dep = p.deposit as unknown as DepositRef;
+    if (dep) {
+      const key = `${String(dep._id)}:${method}`;
+      const row = handovers.get(key);
+      if (row) row.amount = round2(row.amount + p.amount);
+      else
+        handovers.set(key, {
+          date: dep.createdAt,
+          title: `استلام #${dep.number}`,
+          party: dep.rep?.name ?? null,
+          method,
+          amount: p.amount,
+          ref: { type: 'DEPOSIT', id: String(dep._id) },
+        });
+      continue;
+    }
+    rows.push({
+      date: p.depositedAt ?? p.createdAt,
+      title: `${p.kind === 'INVOICE' ? 'فاتورة' : 'تحصيل'} #${p.no}`,
+      party: customer,
+      method,
+      amount: p.amount,
+      ref: { type: p.kind, id: String(p._id) },
+    });
+  }
+  rows.push(...handovers.values());
+
+  for (const e of entries) {
+    const dep = e.deposit as unknown as DepositRef;
+    const type = e.type as TreasuryEntryType;
+    const base = {
+      date: dep?.createdAt ?? e.createdAt, // a rep's expense leaves the treasury at the handover
+      title: `${e.rep ? 'مصروف مندوب' : ENTRY_TITLES[type]} #${e.number}${e.category ? ` · ${e.category}` : ''}`,
+      party: (e.rep as Named)?.name ?? e.notes ?? null,
+      ref: dep ? { type: 'DEPOSIT' as const, id: String(dep._id) } : null,
+    };
+    if (type === TreasuryEntryType.ADJUSTMENT) {
+      rows.push({ ...base, method: e.paymentMethod, amount: e.amount });
+      continue;
+    }
+    rows.push({ ...base, method: e.paymentMethod, amount: -e.amount });
+    if (type === TreasuryEntryType.BANK_DEPOSIT)
+      rows.push({ ...base, method: PaymentMethod.BANK_TRANSFER, amount: e.amount });
+  }
+
+  for (const p of supplierPayments) {
+    const supplier = p.supplier as unknown as Named;
+    rows.push({
+      date: p.createdAt,
+      title: `دفعة مورد #${p.number}`,
+      party: supplier?.name ?? null,
+      // A cheque the company writes is drawn on the bank (same as outflowsByMethod).
+      method: p.paymentMethod === PaymentMethod.CHEQUE ? PaymentMethod.BANK_TRANSFER : p.paymentMethod,
+      amount: -p.amount,
+      ref: supplier ? { type: 'SUPPLIER', id: String(supplier._id) } : null,
+    });
+  }
+  for (const r of receipts) {
+    rows.push({
+      date: r.createdAt,
+      title: `وارد${r.number ? ` #${r.number}` : ''}`,
+      party: (r.supplier as unknown as Named)?.name ?? null,
+      method: PaymentMethod.CASH,
+      amount: -(r.paidAmount ?? 0),
+      ref: { type: 'MOVEMENT', id: String(r._id) },
+    });
+  }
+
+  const start = from ? new Date(`${from}T00:00:00`) : null;
+  const end = to ? new Date(`${to}T23:59:59.999`) : null;
+  let balance = 0;
+  let opening = 0;
+  const shown: LedgerRow[] = [];
+  for (const row of rows
+    .filter((r) => !method || r.method === method)
+    .sort((a, b) => a.date.getTime() - b.date.getTime())) {
+    if (end && row.date > end) break;
+    balance = round2(balance + row.amount);
+    if (start && row.date < start) opening = balance;
+    else shown.push({ ...row, amount: round2(row.amount), balance });
+  }
+  const inflow = round2(shown.filter((r) => r.amount > 0).reduce((s, r) => s + r.amount, 0));
+  const outflow = round2(shown.filter((r) => r.amount < 0).reduce((s, r) => s - r.amount, 0));
+  return { rows: shown.reverse(), opening, inflow, outflow, closing: balance };
 }

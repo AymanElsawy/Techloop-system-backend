@@ -33,7 +33,12 @@ export const repFilterSchema = z.object({ repId: objectId.optional() });
 
 export const createEntrySchema = z
   .object({
-    type: z.enum(TreasuryEntryType),
+    // ADJUSTMENT is made by a count (POST /treasury/count), never typed in directly.
+    type: z.enum([
+      TreasuryEntryType.EXPENSE,
+      TreasuryEntryType.WITHDRAWAL,
+      TreasuryEntryType.BANK_DEPOSIT,
+    ]),
     amount: z.number().positive(),
     paymentMethod: z.enum(PaymentMethod).default(PaymentMethod.CASH),
     category: optionalText(60),
@@ -43,7 +48,32 @@ export const createEntrySchema = z
     (v) =>
       v.type !== TreasuryEntryType.BANK_DEPOSIT || v.paymentMethod !== PaymentMethod.BANK_TRANSFER,
     { path: ['paymentMethod'], message: 'Money in the bank cannot be deposited again' },
-  );
+  )
+  // A cheque moves only through its own status (cleared / bounced); an entry would count it twice.
+  .refine((v) => v.paymentMethod !== PaymentMethod.CHEQUE, {
+    path: ['paymentMethod'],
+    message: 'Cheques move only by marking them cleared or bounced',
+  });
+
+/** Real-money buckets: cheques are counted from their own list. */
+const moneyBucket = z
+  .enum(PaymentMethod)
+  .refine((m) => m !== PaymentMethod.CHEQUE, 'Cheques are not a money bucket');
+
+/** جرد: what the manager actually counted in one bucket. */
+export const countSchema = z.object({
+  paymentMethod: moneyBucket,
+  counted: z.number(),
+  notes: optionalText(500),
+});
+
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+export const ledgerSchema = z.object({
+  method: moneyBucket.optional(),
+  from: day.optional(),
+  to: day.optional(),
+});
 
 export const listEntriesSchema = z.object({
   type: z.enum(TreasuryEntryType).optional(),
@@ -65,6 +95,8 @@ export const chequeStatusSchema = z.object({
   status: z.enum(ChequeStatus),
 });
 
+export type CountInput = z.infer<typeof countSchema>;
+export type LedgerFilters = z.infer<typeof ledgerSchema>;
 export type CreateRepExpenseInput = z.infer<typeof createRepExpenseSchema>;
 export type ListEntriesFilters = z.infer<typeof listEntriesSchema>;
 export type CreateEntryInput = z.infer<typeof createEntrySchema>;

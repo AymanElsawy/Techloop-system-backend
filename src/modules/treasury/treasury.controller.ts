@@ -2,6 +2,8 @@ import type { Request, Response } from 'express';
 import * as treasuryService from './treasury.service.js';
 import {
   cancelEntrySchema,
+  countSchema,
+  ledgerSchema,
   chequeStatusSchema,
   createDepositSchema,
   createEntrySchema,
@@ -57,6 +59,17 @@ export async function cashBox(req: Request, res: Response) {
 export async function cancelEntry(req: Request<{ id: string }>, res: Response) {
   const { reason } = cancelEntrySchema.parse(req.body);
   ok(res, await treasuryService.cancelEntry(req.params.id, reason, req.user!));
+}
+
+/** جرد: book the difference between what was counted and the system balance. */
+export async function count(req: Request, res: Response) {
+  ok(res, await treasuryService.countBucket(countSchema.parse(req.body), req.user!), 201);
+}
+
+/** حركة الخزنة: `meta` carries the period's opening / in / out / closing. */
+export async function ledger(req: Request, res: Response) {
+  const { rows, ...totals } = await treasuryService.getLedger(ledgerSchema.parse(req.query));
+  await sendList(res, req.query, Promise.resolve(rows), () => totals);
 }
 
 export async function listCheques(_req: Request, res: Response) {

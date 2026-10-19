@@ -4,6 +4,7 @@ import {
   adjustSchema,
   createWarehouseSchema,
   listMovementsSchema,
+  purchaseSchema,
   receiveSchema,
   transferSchema,
   updateWarehouseSchema,
@@ -34,6 +35,11 @@ export async function updateWarehouse(req: Request<IdParams>, res: Response) {
 export async function receive(req: Request<IdParams>, res: Response) {
   const input = receiveSchema.parse(req.body);
   ok(res, await inventoryService.receiveStock(req.params.id, input, req.user!), 201);
+}
+
+export async function purchase(req: Request<IdParams>, res: Response) {
+  const input = purchaseSchema.parse(req.body);
+  ok(res, await inventoryService.purchase(req.params.id, input, req.user!), 201);
 }
 
 export async function issue(req: Request<IdParams>, res: Response) {
