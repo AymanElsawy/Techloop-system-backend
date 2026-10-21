@@ -12,7 +12,9 @@ import type {
   UpdateWarehouseInput,
   WarehouseTransferInput,
 } from './inventory.validation.js';
+import { supplierKey } from './inventory.validation.js';
 import { ProductModel } from '../products/product.model.js';
+import { SupplierModel } from '../suppliers/supplier.model.js';
 import { UserModel, type UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
 import { AppError } from '../../utils/api-response.js';
@@ -266,6 +268,7 @@ export async function getMovement(id: string, actor: UserDocument) {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Goods bought from a supplier enter a warehouse. Each product keeps one record: its average
@@ -330,42 +333,59 @@ export async function receiveStock(id: string, input: ReceiveInput, actor: UserD
  */
 export async function purchase(id: string, input: PurchaseInput, actor: UserDocument) {
   await findActiveWarehouse(id);
-  const supplierIds = [...new Set(input.items.map((i) => i.supplierId))];
-  await Promise.all(supplierIds.map(findActiveSupplier));
+  const keys = [...new Set(input.items.map(supplierKey))];
+  // Existing suppliers by id, and new names that already belong to a supplier.
+  const supplierOf = new Map<string, Id | null>();
+  for (const key of keys) {
+    const line = input.items.find((i) => supplierKey(i) === key)!;
+    if (line.supplierId) {
+      supplierOf.set(key, (await findActiveSupplier(line.supplierId))._id);
+      continue;
+    }
+    const name = line.newSupplier!.name.trim();
+    const found = await SupplierModel.findOne({ name: new RegExp(`^${escapeRegex(name)}$`, 'i') });
+    if (found && !found.isActive) throw new AppError(400, 'Supplier is inactive');
+    supplierOf.set(key, found?._id ?? null);
+  }
   const existing = [...new Set(input.items.flatMap((i) => (i.productId ? [i.productId] : [])))];
   if ((await ProductModel.countDocuments({ _id: { $in: existing } })) !== existing.length)
     throw new AppError(400, 'One or more products not found');
-  const paidOf = (supplierId: string) =>
-    input.payments?.find((p) => p.supplierId === supplierId)?.paidAmount;
-  for (const s of supplierIds) {
-    const lines = input.items.filter((i) => i.supplierId === s);
+  const paidOf = (key: string) => input.payments?.find((p) => supplierKey(p) === key)?.paidAmount;
+  for (const key of keys) {
+    const lines = input.items.filter((i) => supplierKey(i) === key);
     const total = round2(lines.reduce((sum, i) => sum + i.quantity * round2(i.unitCost), 0));
-    const paid = paidOf(s);
+    const paid = paidOf(key);
     if (paid != null && round2(paid) > total)
       throw new AppError(400, 'Paid amount exceeds the total cost');
   }
 
+  // Everything checked: create the new suppliers and products, then one receipt per supplier.
+  for (const key of keys) {
+    if (supplierOf.get(key)) continue;
+    const name = input.items.find((i) => supplierKey(i) === key)!.newSupplier!.name.trim();
+    supplierOf.set(key, (await SupplierModel.create({ name }))._id);
+  }
   const items = [];
   for (const { newProduct, productId, ...line } of input.items) {
-    const product =
-      productId ?? (await ProductModel.create({ ...newProduct, supplier: line.supplierId })).id;
-    items.push({ ...line, productId: product as string });
+    const supplier = supplierOf.get(supplierKey(line))!;
+    const product = productId ?? (await ProductModel.create({ ...newProduct, supplier })).id;
+    items.push({ ...line, key: supplierKey(line), productId: product as string });
   }
   // ponytail: not one transaction; a failure mid-way keeps the receipts already saved.
   const movements = [];
-  for (const supplierId of supplierIds) {
-    const lines = items.filter((i) => i.supplierId === supplierId);
+  for (const key of keys) {
+    const lines = items.filter((i) => i.key === key);
     movements.push(
       await receiveStock(
         id,
         {
-          supplierId,
+          supplierId: String(supplierOf.get(key)),
           items: lines.map(({ productId, quantity, unitCost }) => ({
             productId,
             quantity,
             unitCost,
           })),
-          paidAmount: paidOf(supplierId),
+          paidAmount: paidOf(key),
           notes: input.notes,
         },
         actor,
