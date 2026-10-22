@@ -8,4 +8,6 @@ export enum MovementType {
   SALE_RETURN_CANCEL = 'SALE_RETURN_CANCEL', // cancelled return, goods taken out again
   ADJUST = 'ADJUST', // تسوية جرد: counted stock differs; item quantities are signed (+ surplus, − shortage)
   TRANSFER = 'TRANSFER', // تحويل: main stock of one warehouse to another (toWarehouse)
+  SUPPLIER_RETURN = 'SUPPLIER_RETURN', // مرتجع للمورد: main stock back to its supplier, lowers supplier debt
+  SUPPLIER_RETURN_CANCEL = 'SUPPLIER_RETURN_CANCEL', // cancelled supplier return, goods back into the warehouse
 }

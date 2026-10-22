@@ -38,7 +38,7 @@ const movementItemSchema = new Schema(
     name: { type: String, required: true }, // snapshot
     quantity: { type: Number, required: true },
     fromCustody: { type: Number, default: 0 }, // SALE / SALE_CANCEL only
-    unitCost: { type: Number, default: null }, // RECEIVE only: purchase price per unit
+    unitCost: { type: Number, default: null }, // RECEIVE / SUPPLIER_RETURN: purchase price per unit
   },
   { _id: false },
 );
@@ -52,13 +52,18 @@ const movementSchema = new Schema(
     warehouse: { type: Types.ObjectId, ref: 'Warehouse', required: true, index: true },
     rep: { type: Types.ObjectId, ref: 'User', default: null, index: true },
     invoice: { type: Types.ObjectId, ref: 'Invoice', default: null },
-    supplier: { type: Types.ObjectId, ref: 'Supplier', default: null, index: true }, // RECEIVE only
+    supplier: { type: Types.ObjectId, ref: 'Supplier', default: null, index: true }, // RECEIVE / SUPPLIER_RETURN
     toWarehouse: { type: Types.ObjectId, ref: 'Warehouse', default: null, index: true }, // TRANSFER only
     items: { type: [movementItemSchema], required: true },
-    // RECEIVE only: total purchase cost and what was actually paid now; the rest is supplier debt.
+    // RECEIVE: total purchase cost and what was actually paid now; the rest is supplier debt.
+    // SUPPLIER_RETURN: totalCost is what comes off the supplier debt (paidAmount stays null).
     totalCost: { type: Number, default: null },
     paidAmount: { type: Number, default: null },
     notes: { type: String, default: null },
+    // SUPPLIER_RETURN only: set when cancelled (then it no longer counts against the supplier debt).
+    cancelledAt: { type: Date, default: null },
+    cancelReason: { type: String, default: null },
+    cancelledBy: { type: Types.ObjectId, ref: 'User', default: null },
     createdBy: { type: Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true, toJSON },

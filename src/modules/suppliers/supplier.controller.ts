@@ -19,7 +19,11 @@ type IdParams = { id: string };
 type PaymentIdParams = { paymentId: string };
 
 export async function list(req: Request, res: Response) {
-  await sendList(res, req.query, supplierService.listSuppliers(listSuppliersSchema.parse(req.query)));
+  await sendList(
+    res,
+    req.query,
+    supplierService.listSuppliers(listSuppliersSchema.parse(req.query)),
+  );
 }
 
 export async function create(req: Request, res: Response) {
@@ -47,6 +51,11 @@ export async function listPayments(req: Request<IdParams>, res: Response) {
 export async function cancelPayment(req: Request<PaymentIdParams>, res: Response) {
   const { reason } = cancelSupplierPaymentSchema.parse(req.body);
   ok(res, await supplierPaymentService.cancelPayment(req.params.paymentId, reason, req.user!));
+}
+
+export async function returnable(req: Request<IdParams>, res: Response) {
+  const supplier = await supplierService.findSupplier(req.params.id);
+  ok(res, await supplierService.returnableItems(supplier._id));
 }
 
 export async function shareLink(req: Request<IdParams>, res: Response) {

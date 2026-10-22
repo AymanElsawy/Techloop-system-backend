@@ -55,6 +55,49 @@ export async function listSuppliers({ search, active }: ListSuppliersFilters) {
   });
 }
 
+type Returnable = {
+  productId: string;
+  name: string;
+  unitCost: number;
+  quantity: number;
+  warehouseIds: string[]; // where it was received from this supplier
+};
+
+/**
+ * What can still go back to this supplier: each product bought from them, the quantity bought
+ * minus what was already returned, priced at the last price bought from them.
+ */
+export async function returnableItems(supplierId: Types.ObjectId | string) {
+  const movements = await MovementModel.find({
+    supplier: supplierId,
+    type: { $in: [MovementType.RECEIVE, MovementType.SUPPLIER_RETURN] },
+    cancelledAt: null,
+  })
+    .sort({ createdAt: 1 })
+    .select('type warehouse items');
+  const byProduct = new Map<string, Returnable>();
+  for (const m of movements)
+    for (const i of m.items) {
+      const productId = String(i.product);
+      const row = byProduct.get(productId) ?? {
+        productId,
+        name: i.name,
+        unitCost: 0,
+        quantity: 0,
+        warehouseIds: [],
+      };
+      if (m.type === MovementType.RECEIVE) {
+        row.quantity += i.quantity;
+        row.unitCost = i.unitCost ?? row.unitCost;
+        row.name = i.name;
+        const warehouse = String(m.warehouse);
+        if (!row.warehouseIds.includes(warehouse)) row.warehouseIds.push(warehouse);
+      } else row.quantity -= i.quantity;
+      byProduct.set(productId, row);
+    }
+  return [...byProduct.values()].filter((r) => r.quantity > 0);
+}
+
 export function createSupplier(input: CreateSupplierInput) {
   return SupplierModel.create(input);
 }

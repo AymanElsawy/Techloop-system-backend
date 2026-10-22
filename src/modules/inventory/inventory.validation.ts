@@ -50,6 +50,15 @@ export const receiveSchema = z.object({
   notes: optionalText(500),
 });
 
+// مرتجع للمورد: the server prices each line at the last price bought from that supplier.
+export const supplierReturnSchema = z.object({
+  supplierId: objectId,
+  items: itemsSchema,
+  notes: optionalText(500),
+});
+
+export const cancelSupplierReturnSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+
 /** Groups purchase lines / payments by supplier: its id, or its name (any case) when new. */
 export const supplierKey = (s: {
   supplierId?: string;
@@ -136,6 +145,7 @@ export type CreateWarehouseInput = z.infer<typeof createWarehouseSchema>;
 export type UpdateWarehouseInput = z.infer<typeof updateWarehouseSchema>;
 export type ReceiveInput = z.infer<typeof receiveSchema>;
 export type PurchaseInput = z.infer<typeof purchaseSchema>;
+export type SupplierReturnInput = z.infer<typeof supplierReturnSchema>;
 export type TransferInput = z.infer<typeof transferSchema>;
 export type AdjustInput = z.infer<typeof adjustSchema>;
 export type WarehouseTransferInput = z.infer<typeof warehouseTransferSchema>;

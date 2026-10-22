@@ -8,6 +8,7 @@ import type {
   PurchaseInput,
   ReceiveInput,
   StockItemInput,
+  SupplierReturnInput,
   TransferInput,
   UpdateWarehouseInput,
   WarehouseTransferInput,
@@ -18,7 +19,11 @@ import { SupplierModel } from '../suppliers/supplier.model.js';
 import { UserModel, type UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
 import { AppError } from '../../utils/api-response.js';
-import { findActiveSupplier } from '../suppliers/supplier.service.js';
+import {
+  findActiveSupplier,
+  findSupplier,
+  returnableItems,
+} from '../suppliers/supplier.service.js';
 import { syncSupplierDebt } from '../suppliers/supplier-balance.js';
 import {
   LOW_STOCK,
@@ -28,6 +33,7 @@ import {
   notifyWarehouse,
 } from '../notifications/notification.service.js';
 import { DocumentType } from '../documents/documents.routes.js';
+import { AuditAction, AuditEntity, audit } from '../audit/audit.service.js';
 
 type Id = Types.ObjectId;
 /** A stock location: a warehouse's main stock or a rep's custody (exactly one is set). */
@@ -194,7 +200,11 @@ function logMovement(
     .then((number) => MovementModel.create({ type, number, ...data, items, createdBy: actor._id }))
     .then(async (movement) => {
       // Only these take goods out of the system; issue / return just move them.
-      if (type === MovementType.SALE || type === MovementType.SALE_RETURN_CANCEL)
+      if (
+        type === MovementType.SALE ||
+        type === MovementType.SALE_RETURN_CANCEL ||
+        type === MovementType.SUPPLIER_RETURN
+      )
         await alertLowStock(items).catch((err: unknown) =>
           console.error('Low-stock alert failed', err),
         );
@@ -227,6 +237,7 @@ const NUMBERED = new Set([
   MovementType.RETURN,
   MovementType.ADJUST,
   MovementType.TRANSFER,
+  MovementType.SUPPLIER_RETURN,
 ]);
 
 // ponytail: max+1 per type, a concurrent insert can get the same number; add a counter doc if it matters.
@@ -238,7 +249,7 @@ async function nextMovementNumber(type: MovementType) {
 
 const movementRefs = [
   { path: 'warehouse toWarehouse', select: 'name' },
-  { path: 'rep createdBy', select: 'name' },
+  { path: 'rep createdBy cancelledBy', select: 'name' },
   { path: 'invoice', select: 'invoiceNumber' },
   { path: 'supplier', select: 'name phone company address' },
 ];
@@ -393,6 +404,109 @@ export async function purchase(id: string, input: PurchaseInput, actor: UserDocu
     );
   }
   return movements;
+}
+
+/**
+ * مرتجع للمورد: goods leave the warehouse's main stock back to their supplier, and their value
+ * comes off the supplier debt (below zero = the supplier owes the company). Only products bought
+ * from this supplier, up to what's left of them, at the last price bought from them (never typed).
+ * Product costs stay. A stopped supplier can still take goods back.
+ */
+export async function returnToSupplier(
+  id: string,
+  input: SupplierReturnInput,
+  actor: UserDocument,
+) {
+  const warehouse = await findActiveWarehouse(id);
+  const supplier = await findSupplier(input.supplierId);
+  const lines = await toLineItems(input.items);
+  const returnable = new Map((await returnableItems(supplier._id)).map((r) => [r.productId, r]));
+  const items = lines.map((l) => {
+    const r = returnable.get(String(l.product));
+    if (!r) throw new AppError(400, `${l.name} was not bought from this supplier`);
+    if (l.quantity > r.quantity)
+      throw new AppError(400, `Only ${r.quantity} of ${l.name} can be returned to this supplier`);
+    return { ...l, unitCost: r.unitCost };
+  });
+  const totalCost = round2(items.reduce((sum, i) => sum + i.quantity * i.unitCost, 0));
+
+  await moveItems(mainOf(warehouse._id), null, items);
+  const movement = await logMovement(
+    MovementType.SUPPLIER_RETURN,
+    { warehouse: warehouse._id, supplier: supplier._id, notes: input.notes, totalCost },
+    items,
+    actor,
+  );
+  await syncSupplierDebt(supplier._id);
+  await audit(actor, AuditAction.CREATE, AuditEntity.SUPPLIER_RETURN, {
+    docId: movement.id,
+    title: movement.number,
+    party: movement.supplier,
+    amount: totalCost,
+  });
+  await notify(
+    {
+      type: DocumentType.SUPPLIER_RETURN,
+      docId: movement.id,
+      number: movement.number,
+      party: movement.supplier,
+      amount: totalCost,
+    },
+    actor,
+  );
+  return movement;
+}
+
+/** Puts the goods back into the warehouse and the value back on the supplier debt. Managers only. */
+export async function cancelSupplierReturn(id: string, reason: string, actor: UserDocument) {
+  // Claimed atomically, so two cancels can't both put the goods back.
+  const movement = await MovementModel.findOneAndUpdate(
+    { _id: id, type: MovementType.SUPPLIER_RETURN, cancelledAt: null },
+    { cancelledAt: new Date(), cancelReason: reason, cancelledBy: actor._id },
+    { new: true },
+  );
+  if (!movement) {
+    if (await MovementModel.exists({ _id: id, type: MovementType.SUPPLIER_RETURN }))
+      throw new AppError(400, 'Supplier return is already cancelled');
+    throw new AppError(404, 'Supplier return not found');
+  }
+  const items = movement.items.map((i) => ({
+    product: i.product,
+    name: i.name,
+    quantity: i.quantity,
+  }));
+  await moveItems(null, mainOf(movement.warehouse), items);
+  // No supplier on it: the stock log entry only, it isn't a supplier document.
+  await logMovement(
+    MovementType.SUPPLIER_RETURN_CANCEL,
+    {
+      warehouse: movement.warehouse,
+      notes: `إلغاء مرتجع للمورد رقم ${movement.number}: ${reason}`,
+    },
+    items,
+    actor,
+  );
+  await syncSupplierDebt(movement.supplier!);
+  await movement.populate(movementRefs);
+  await audit(actor, AuditAction.CANCEL, AuditEntity.SUPPLIER_RETURN, {
+    docId: movement.id,
+    title: movement.number,
+    party: movement.supplier,
+    amount: movement.totalCost,
+    reason,
+  });
+  await notify(
+    {
+      type: DocumentType.SUPPLIER_RETURN,
+      cancelled: true,
+      docId: movement.id,
+      number: movement.number,
+      party: movement.supplier,
+      amount: movement.totalCost,
+    },
+    actor,
+  );
+  return movement;
 }
 
 /** The rep must be attached to this warehouse. */

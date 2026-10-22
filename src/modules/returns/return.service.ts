@@ -120,7 +120,14 @@ export async function createReturn(input: z.infer<typeof createReturnSchema>, ac
   }
   await syncCustomerSummary(invoice.customer);
   if (!target.rep) await notifyWarehouse(STOCK_RETURNED, target.warehouse, actor);
-  return notifyReturn(await doc.populate(withRefs), actor);
+  await doc.populate(withRefs);
+  await audit(actor, AuditAction.CREATE, AuditEntity.RETURN, {
+    docId: doc.id,
+    title: doc.number,
+    party: doc.customer,
+    amount: doc.total,
+  });
+  return notifyReturn(doc, actor);
 }
 
 async function notifyReturn<T extends InstanceType<typeof ReturnModel>>(

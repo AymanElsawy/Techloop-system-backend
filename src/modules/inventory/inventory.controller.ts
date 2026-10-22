@@ -2,10 +2,12 @@ import type { Request, Response } from 'express';
 import * as inventoryService from './inventory.service.js';
 import {
   adjustSchema,
+  cancelSupplierReturnSchema,
   createWarehouseSchema,
   listMovementsSchema,
   purchaseSchema,
   receiveSchema,
+  supplierReturnSchema,
   transferSchema,
   updateWarehouseSchema,
   warehouseTransferSchema,
@@ -40,6 +42,16 @@ export async function receive(req: Request<IdParams>, res: Response) {
 export async function purchase(req: Request<IdParams>, res: Response) {
   const input = purchaseSchema.parse(req.body);
   ok(res, await inventoryService.purchase(req.params.id, input, req.user!), 201);
+}
+
+export async function supplierReturn(req: Request<IdParams>, res: Response) {
+  const input = supplierReturnSchema.parse(req.body);
+  ok(res, await inventoryService.returnToSupplier(req.params.id, input, req.user!), 201);
+}
+
+export async function cancelSupplierReturn(req: Request<IdParams>, res: Response) {
+  const { reason } = cancelSupplierReturnSchema.parse(req.body);
+  ok(res, await inventoryService.cancelSupplierReturn(req.params.id, reason, req.user!));
 }
 
 export async function issue(req: Request<IdParams>, res: Response) {

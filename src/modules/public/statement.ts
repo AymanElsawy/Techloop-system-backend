@@ -145,7 +145,11 @@ async function customerLines(customer: Types.ObjectId) {
 
 async function supplierLines(supplier: Types.ObjectId) {
   const [receipts, payments] = await Promise.all([
-    MovementModel.find({ type: MovementType.RECEIVE, supplier })
+    MovementModel.find({
+      type: { $in: [MovementType.RECEIVE, MovementType.SUPPLIER_RETURN] },
+      supplier,
+      cancelledAt: null,
+    })
       .sort({ createdAt: -1 })
       .limit(MAX_LINES),
     SupplierPaymentModel.find({ supplier, status: SupplierPaymentStatus.ACTIVE })
@@ -160,6 +164,16 @@ async function supplierLines(supplier: Types.ObjectId) {
       total: round2(i.quantity * (i.unitCost ?? 0)),
     }));
     const total = m.totalCost ?? round2(items.reduce((sum, i) => sum + i.total, 0));
+    if (m.type === MovementType.SUPPLIER_RETURN)
+      return {
+        date: m.createdAt,
+        kind: 'return',
+        items,
+        total,
+        paid: null,
+        remaining: null,
+        note: null,
+      };
     // Old receipts without paidAmount count as fully paid, same as getSupplierDebt().
     const paid = m.paidAmount ?? total;
     return {
@@ -208,8 +222,9 @@ async function findByToken(token: string) {
       id: String(supplier._id),
       data: {
         name: supplier.name,
-        debit: 0,
-        credit: supplier.debt,
+        // Negative debt: goods returned beyond it, the supplier owes the company.
+        debit: Math.max(-supplier.debt, 0),
+        credit: Math.max(supplier.debt, 0),
         pending: 0,
         updatedAt: supplier.updatedAt,
         lines: await supplierLines(supplier._id),

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { UserDocument } from '../users/user.model.js';
 
 export enum AuditAction {
+  CREATE = 'CREATE', // returns only (customer and supplier)
   CANCEL = 'CANCEL',
   UPDATE = 'UPDATE',
   DELETE = 'DELETE',
@@ -14,6 +15,7 @@ export enum AuditEntity {
   INVOICE = 'INVOICE',
   COLLECTION = 'COLLECTION',
   RETURN = 'RETURN',
+  SUPPLIER_RETURN = 'SUPPLIER_RETURN', // docId is the movement
   TREASURY_ENTRY = 'TREASURY_ENTRY',
   SUPPLIER_PAYMENT = 'SUPPLIER_PAYMENT', // docId is the supplier, like its notification
   CUSTOMER = 'CUSTOMER',
@@ -23,7 +25,7 @@ export enum AuditEntity {
 }
 
 /**
- * سجل العمليات: who cancelled or edited what, and when. Append only, the owner reads it.
+ * سجل العمليات: who cancelled or edited what (plus new returns), and when. Append only, the owner reads it.
  * Everything is a snapshot taken at that moment (names, Arabic field labels and values),
  * so later renames or deletes don't rewrite history.
  */
@@ -156,7 +158,11 @@ export async function diff(before: Record<string, unknown>, after: Record<string
     changes.push(
       field === 'password' // never store hashes: just "changed"
         ? { field: FIELD_LABELS[field]!, from: null, to: null }
-        : { field: FIELD_LABELS[field]!, from: await display(field, from), to: await display(field, to) },
+        : {
+            field: FIELD_LABELS[field]!,
+            from: await display(field, from),
+            to: await display(field, to),
+          },
     );
   }
   return changes;
@@ -184,7 +190,9 @@ export async function audit(
     const changes = e.before && e.after ? await diff(e.before, e.after) : [];
     if (action === AuditAction.UPDATE && !changes.length) return;
     await AuditLogModel.create({
-      actor: actor ? { id: actor.id as string, name: actor.name } : { id: 'system', name: 'السيستم' },
+      actor: actor
+        ? { id: actor.id as string, name: actor.name }
+        : { id: 'system', name: 'السيستم' },
       action,
       entity,
       docId: String(e.docId),
@@ -201,7 +209,10 @@ export async function audit(
 
 export const listAuditSchema = z.object({
   entity: z.enum(AuditEntity).optional(),
-  actorId: z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid id').optional(),
+  actorId: z
+    .string()
+    .regex(/^[0-9a-f]{24}$/i, 'Invalid id')
+    .optional(),
 });
 
 // ponytail: kept forever, no TTL; the log is small (edits and cancels only). The cap only applies without `?page=`.

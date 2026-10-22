@@ -18,12 +18,23 @@ inventoryRoutes.use('/requests', custodyRequestRoutes); // طلبات العهد
 inventoryRoutes.get('/movements', inventoryController.listMovements);
 inventoryRoutes.get('/movements/:id', inventoryController.getMovement);
 
+inventoryRoutes.post(
+  '/supplier-returns/:id/cancel',
+  managersOnly,
+  inventoryController.cancelSupplierReturn,
+);
+
 inventoryRoutes.get('/warehouses', warehouseOps, inventoryController.listWarehouses);
 inventoryRoutes.post('/warehouses', managersOnly, inventoryController.createWarehouse);
 inventoryRoutes.get('/warehouses/:id', warehouseOps, inventoryController.getWarehouse);
 inventoryRoutes.patch('/warehouses/:id', managersOnly, inventoryController.updateWarehouse);
 inventoryRoutes.post('/warehouses/:id/receive', managersOnly, inventoryController.receive);
 inventoryRoutes.post('/warehouses/:id/purchase', managersOnly, inventoryController.purchase);
+inventoryRoutes.post(
+  '/warehouses/:id/supplier-return',
+  managersOnly,
+  inventoryController.supplierReturn,
+);
 inventoryRoutes.post('/warehouses/:id/issue', warehouseOps, inventoryController.issue);
 inventoryRoutes.post('/warehouses/:id/return', warehouseOps, inventoryController.returnStock);
 inventoryRoutes.post('/warehouses/:id/adjust', managersOnly, inventoryController.adjust);

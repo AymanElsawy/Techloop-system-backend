@@ -18,6 +18,7 @@ export enum DocumentType {
   SALE_RETURN = 'SALE_RETURN',
   COLLECTION = 'COLLECTION',
   PURCHASE = 'PURCHASE',
+  SUPPLIER_RETURN = 'SUPPLIER_RETURN',
   ISSUE = 'ISSUE',
   RETURN = 'RETURN',
   DEPOSIT = 'DEPOSIT',
@@ -53,6 +54,7 @@ const LIMIT = 500; // ponytail: per source, add paging when a range holds more
 
 const MOVEMENT_TYPES = {
   [MovementType.RECEIVE]: DocumentType.PURCHASE,
+  [MovementType.SUPPLIER_RETURN]: DocumentType.SUPPLIER_RETURN,
   [MovementType.ISSUE]: DocumentType.ISSUE,
   [MovementType.RETURN]: DocumentType.RETURN,
 } as const;
@@ -69,7 +71,9 @@ async function listDocuments(filters: z.infer<typeof listSchema>, actor: UserDoc
   const person = { path: 'customer createdBy', select: 'name' };
 
   const movementTypes = (Object.keys(MOVEMENT_TYPES) as (keyof typeof MOVEMENT_TYPES)[]).filter(
-    (t) => want(MOVEMENT_TYPES[t]) && (manager || t !== MovementType.RECEIVE),
+    (t) =>
+      want(MOVEMENT_TYPES[t]) &&
+      (manager || (t !== MovementType.RECEIVE && t !== MovementType.SUPPLIER_RETURN)),
   );
 
   const [invoices, collections, movements, deposits, returns] = await Promise.all([
@@ -134,19 +138,19 @@ async function listDocuments(filters: z.infer<typeof listSchema>, actor: UserDoc
     })),
     ...movements.map((m) => {
       const type = MOVEMENT_TYPES[m.type as keyof typeof MOVEMENT_TYPES];
+      const priced = type === DocumentType.PURCHASE || type === DocumentType.SUPPLIER_RETURN;
       return {
         type,
         id: m.id as string,
         number: String(m.number ?? '—'),
         date: m.createdAt,
-        party: ref(type === DocumentType.PURCHASE ? m.supplier : m.rep),
+        party: ref(priced ? m.supplier : m.rep),
         by: ref(m.createdBy),
-        amount:
-          type === DocumentType.PURCHASE
-            ? round2(m.items.reduce((s, i) => s + i.quantity * (i.unitCost ?? 0), 0))
-            : null,
+        amount: priced
+          ? round2(m.items.reduce((s, i) => s + i.quantity * (i.unitCost ?? 0), 0))
+          : null,
         quantity: m.items.reduce((s, i) => s + i.quantity, 0),
-        status: 'ACTIVE' as const,
+        status: m.cancelledAt ? ('CANCELLED' as const) : ('ACTIVE' as const),
       };
     }),
     ...returns.map((r) => ({
@@ -183,9 +187,19 @@ async function listDocuments(filters: z.infer<typeof listSchema>, actor: UserDoc
 
 export const documentRoutes = Router();
 
-documentRoutes.get('/', authenticate, authorize(UserRole.OWNER, UserRole.ADMIN), async (req, res) => {
-  // `sum`: total of the non-cancelled rows across every page.
-  await sendList(res, req.query, listDocuments(listSchema.parse(req.query), req.user!), (all) => ({
-    sum: round2(all.reduce((s, d) => s + (d.status === 'ACTIVE' ? (d.amount ?? 0) : 0), 0)),
-  }));
-});
+documentRoutes.get(
+  '/',
+  authenticate,
+  authorize(UserRole.OWNER, UserRole.ADMIN),
+  async (req, res) => {
+    // `sum`: total of the non-cancelled rows across every page.
+    await sendList(
+      res,
+      req.query,
+      listDocuments(listSchema.parse(req.query), req.user!),
+      (all) => ({
+        sum: round2(all.reduce((s, d) => s + (d.status === 'ACTIVE' ? (d.amount ?? 0) : 0), 0)),
+      }),
+    );
+  },
+);
