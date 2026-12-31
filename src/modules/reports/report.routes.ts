@@ -12,6 +12,7 @@ import {
   suppliersReport,
   type Line,
 } from './party-reports.js';
+import { cancelYear, closeYear, getYear } from './year-closing.js';
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const isoDay = (d: Date) => d.toLocaleDateString('en-CA'); // YYYY-MM-DD, server time zone
@@ -300,4 +301,22 @@ reportRoutes.get('/suppliers/:id', async (req, res) => {
     ['المشتريات (له)', 'المدفوع (عليه)'],
     report,
   );
+});
+
+// ---------- تقفيل السنة المالية ----------
+
+const yearSchema = z.object({ year: z.coerce.number().int().min(2000).max(2100) });
+const cancelYearSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+
+reportRoutes.get('/years/:year', async (req, res) => {
+  ok(res, await getYear(yearSchema.parse(req.params).year));
+});
+
+reportRoutes.post('/years/:year/close', async (req, res) => {
+  ok(res, await closeYear(yearSchema.parse(req.params).year, req.user!), 201);
+});
+
+reportRoutes.post('/years/:year/cancel', async (req, res) => {
+  const { reason } = cancelYearSchema.parse(req.body);
+  ok(res, await cancelYear(yearSchema.parse(req.params).year, reason, req.user!));
 });

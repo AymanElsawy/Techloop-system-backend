@@ -55,6 +55,7 @@ const invoiceSchema = new Schema(
   {
     invoiceNumber: { type: String, required: true, trim: true, unique: true },
     customer: { type: Types.ObjectId, ref: 'Customer', required: true, index: true },
+    // Whose sale it is: the seller, or the rep a manager assigned it to (the SALE movement keeps who entered it).
     createdBy: { type: Types.ObjectId, ref: 'User', required: true, index: true },
     visit: { type: Types.ObjectId, ref: 'Visit', default: null, index: true },
     // Stock source: the warehouse, plus the rep whose custody was used first (null for managers).

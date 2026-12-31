@@ -11,7 +11,7 @@ import { DepositStatus } from '../treasury/treasury.types.js';
 import { CustomerStatus } from '../customers/customer.types.js';
 import { getCustomerById } from '../customers/customer.service.js';
 import { ProductModel } from '../products/product.model.js';
-import type { UserDocument } from '../users/user.model.js';
+import { UserModel, type UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
 import { AppError } from '../../utils/api-response.js';
 import { assertLinkableVisit } from '../visits/visit.service.js';
@@ -57,6 +57,18 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
   const visit = input.visitId
     ? await assertLinkableVisit(input.visitId, input.customerId, actor)
     : null;
+
+  // A manager may assign the sale to a rep: only whose sale it is changes. Limits, stock and money stay the manager's.
+  const assignedRep =
+    isManager(actor) && input.salesRepId
+      ? await UserModel.findOne({
+          _id: input.salesRepId,
+          role: UserRole.SALES_REP,
+          isActive: true,
+        })
+      : null;
+  if (isManager(actor) && input.salesRepId && !assignedRep)
+    throw new AppError(400, 'Sales rep not found');
 
   const productIds = input.items.map((i) => i.productId);
   const products = await ProductModel.find({ _id: { $in: productIds }, isActive: true });
@@ -132,7 +144,7 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
   const invoice = await InvoiceModel.create({
     invoiceNumber: input.invoiceNumber,
     customer: customer._id,
-    createdBy: actor._id,
+    createdBy: (assignedRep ?? actor)._id,
     visit: visit?._id ?? null,
     warehouse: sale.warehouse,
     rep: sale.rep,
@@ -158,13 +170,14 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
 
   await logSale(MovementType.SALE, { ...sale, invoice: invoice._id }, actor);
   await syncCustomerSummary(customer._id);
-  return notifyInvoice(await invoice.populate(withRefs), actor);
+  return notifyInvoice(await invoice.populate(withRefs), actor, false, assignedRep?._id);
 }
 
 async function notifyInvoice<T extends InstanceType<typeof InvoiceModel>>(
   invoice: T,
   actor: UserDocument,
   cancelled = false,
+  rep?: UserDocument['_id'],
 ) {
   const short = invoice.items.reduce((sum, i) => sum + (i.shortQuantity ?? 0), 0);
   await notify(
@@ -179,6 +192,7 @@ async function notifyInvoice<T extends InstanceType<typeof InvoiceModel>>(
       amount: invoice.total,
     },
     actor,
+    rep,
   );
   return invoice;
 }

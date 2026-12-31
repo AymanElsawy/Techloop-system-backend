@@ -3,12 +3,21 @@ import { DEFAULT_PASSWORD } from '../users/user.service.js';
 import type { LoginInput } from './auth.validation.js';
 import { comparePassword, hashPassword } from '../../utils/password.js';
 import { signAccessToken } from '../../utils/jwt.js';
+import { getHiddenTabs } from '../settings/company.model.js';
 import { AppError } from '../../utils/api-response.js';
 
 /** The logged-in user as login, /auth/me and change-password return it. */
-export function sessionUser(user: UserDocument) {
+export async function sessionUser(user: UserDocument) {
   const { id, name, username, role, governorates, mustChangePassword } = user;
-  return { id, name, username, role, governorates, mustChangePassword };
+  return {
+    id,
+    name,
+    username,
+    role,
+    governorates,
+    mustChangePassword,
+    hiddenTabs: await getHiddenTabs(),
+  };
 }
 
 export async function login({ username, password }: LoginInput) {
@@ -23,7 +32,7 @@ export async function login({ username, password }: LoginInput) {
   await user.save();
 
   return {
-    user: sessionUser(user),
+    user: await sessionUser(user),
     accessToken: signAccessToken({ userId: user.id, role: user.role }),
   };
 }

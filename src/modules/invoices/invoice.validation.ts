@@ -9,6 +9,7 @@ export const createInvoiceSchema = z
     customerId: objectId,
     visitId: objectId.nullish(),
     warehouseId: objectId.nullish(), // managers only; reps always sell from their own warehouse
+    salesRepId: objectId.nullish(), // managers only: the rep the sale counts for
     items: z
       .array(
         z.object({

@@ -10,6 +10,14 @@ const optionalText = (max: number) =>
     .nullish()
     .transform((v) => (v === '' ? null : v));
 
+// A standard unit typed by its Arabic name is saved as its code; any other text is kept as typed.
+const UNIT_CODES = new Map<string, string>([
+  ['لتر', ProductUnit.LITER],
+  ['عبوة', ProductUnit.PACK],
+  ['كرتونة', ProductUnit.CARTON],
+]);
+export const unitSchema = optionalText(40).transform((v) => UNIT_CODES.get(v ?? '') ?? v);
+
 export const createProductSchema = z.object({
   name: z.string().trim().min(2).max(120),
   price: z.number().nonnegative(), // سعر البيع: the default on invoices; the seller may change it per line
@@ -18,7 +26,7 @@ export const createProductSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{24}$/i, 'Invalid id')
     .nullish(), // null clears it
-  unit: z.enum(ProductUnit).nullish(),
+  unit: unitSchema,
   code: optionalText(40),
   minQuantity: z.number().int().nonnegative().nullish(),
   manufacturer: optionalText(120),

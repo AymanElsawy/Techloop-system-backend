@@ -23,6 +23,7 @@ export enum AuditEntity {
   PRODUCT = 'PRODUCT',
   USER = 'USER',
   COMMISSION = 'COMMISSION',
+  YEAR_CLOSING = 'YEAR_CLOSING', // docId and title are the year
 }
 
 /**

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MovementType } from './inventory.types.js';
-import { ProductUnit } from '../products/product.types.js';
+import { unitSchema } from '../products/product.validation.js';
 
 export const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid id');
 
@@ -78,7 +78,7 @@ export const purchaseSchema = z.object({
             .object({
               name: z.string().trim().min(2).max(120),
               price: z.number().nonnegative(), // سعر البيع
-              unit: z.enum(ProductUnit).nullish(),
+              unit: unitSchema,
             })
             .optional(),
           supplierId: objectId.optional(),

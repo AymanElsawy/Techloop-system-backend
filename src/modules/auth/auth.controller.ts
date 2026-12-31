@@ -7,8 +7,8 @@ export async function login(req: Request, res: Response) {
   ok(res, await authService.login(loginSchema.parse(req.body)));
 }
 
-export function me(req: Request, res: Response) {
-  ok(res, authService.sessionUser(req.user!));
+export async function me(req: Request, res: Response) {
+  ok(res, await authService.sessionUser(req.user!));
 }
 
 export async function changePassword(req: Request, res: Response) {

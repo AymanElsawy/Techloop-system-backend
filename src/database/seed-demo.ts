@@ -102,7 +102,10 @@ async function day(daysAgo: number, hour: number, fn: () => Promise<void>) {
 // ---------- 1. wipe + owner ----------
 await connectDatabase();
 for (const c of await mongoose.connection.db!.collections()) {
-  if (c.collectionName === 'companysettings') continue; // company settings are configuration, not data
+  if (c.collectionName === 'companysettings') {
+    await c.updateMany({}, { $set: { hiddenTabs: [] } }); // the demo needs reps
+    continue; // the rest is configuration, not data
+  }
   await c.deleteMany({});
 }
 await UserModel.create({

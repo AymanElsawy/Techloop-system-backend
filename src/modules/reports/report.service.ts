@@ -98,7 +98,7 @@ function sumLines(
       name: { $first: '$items.name' },
       quantity: { $sum: units },
       amount: { $sum: '$items.total' },
-      cost: { $sum: { $multiply: [units, { $ifNull: ['$items.unitCost', 0] }] } },
+      cost: { $sum: { $multiply: [units, { $ifNull: ['$unitCost', 0] }] } },
       costMissing: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$unitCost', null] }, null] }, 1, 0] } },
       docs: { $addToSet: '$_id' },
     },

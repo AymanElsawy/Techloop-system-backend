@@ -1,11 +1,10 @@
 import { Schema, model, type HydratedDocument, type InferSchemaType } from 'mongoose';
-import { ProductUnit } from './product.types.js';
 
 const productSchema = new Schema(
   {
     name: { type: String, required: true, trim: true },
     code: { type: String, default: null },
-    unit: { type: String, enum: [...Object.values(ProductUnit), null], default: null },
+    unit: { type: String, default: null }, // a ProductUnit code, or any other unit as typed
     // ponytail: plain Number (EGP), same as customers; move to integer piasters with invoices.
     // سعر البيع: only the default on a new invoice line; the seller may sell at any price.
     price: { type: Number, required: true, min: 0 },
