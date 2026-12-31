@@ -59,3 +59,11 @@ export async function downloadAttachment(
   );
   res.sendFile(path.join(collectionUpload.dir, attachment.fileName));
 }
+
+export async function deleteAttachment(
+  req: Request<IdParams & { attachmentId: string }>,
+  res: Response,
+) {
+  const { id, attachmentId } = req.params;
+  ok(res, await collectionService.deleteAttachment(id, attachmentId, req.user!));
+}

@@ -26,6 +26,21 @@ returnRoutes.get('/:id', async (req: Request<{ id: string }>, res) => {
   ok(res, await returnService.getReturn(req.params.id, req.user!));
 });
 returnRoutes.patch(
+  '/:id/approve',
+  authorize(UserRole.OWNER, UserRole.ADMIN),
+  async (req: Request<{ id: string }>, res) => {
+    ok(res, await returnService.approveReturn(req.params.id, req.user!));
+  },
+);
+returnRoutes.patch(
+  '/:id/reject',
+  authorize(UserRole.OWNER, UserRole.ADMIN),
+  async (req: Request<{ id: string }>, res) => {
+    const { reason } = returnService.cancelReturnSchema.parse(req.body);
+    ok(res, await returnService.rejectReturn(req.params.id, reason, req.user!));
+  },
+);
+returnRoutes.patch(
   '/:id/cancel',
   authorize(UserRole.OWNER, UserRole.ADMIN),
   async (req: Request<{ id: string }>, res) => {

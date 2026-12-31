@@ -24,6 +24,17 @@ export const BALANCES_FIXED = 'BALANCES_FIXED';
 // rep is told when it's rejected. When it's issued the rep gets the usual ISSUE.
 export const CUSTODY_REQUEST = 'CUSTODY_REQUEST';
 export const CUSTODY_REJECTED = 'CUSTODY_REJECTED';
+// To the rep only: management counted their custody. docId is the ADJUST movement.
+export const CUSTODY_COUNTED = 'CUSTODY_COUNTED';
+// Return approval: a rep created a return (to managers; party = customer, amount), and the rep is
+// told when it's rejected. When approved they get the usual SALE_RETURN.
+export const RETURN_REQUEST = 'RETURN_REQUEST';
+export const RETURN_REJECTED = 'RETURN_REJECTED';
+// An invoice sold more than was available (to managers, instead of the usual SALE), and later it was
+// covered from the warehouse (to its seller and every manager except whoever covered it). docId is the
+// invoice, party the customer, quantity what is still missing (0 = all covered).
+export const INVOICE_SHORT = 'INVOICE_SHORT';
+export const INVOICE_COVERED = 'INVOICE_COVERED';
 const EXTRA_TYPES = [
   SUPPLIER_PAYMENT,
   VISIT,
@@ -38,6 +49,11 @@ const EXTRA_TYPES = [
   BALANCES_FIXED,
   CUSTODY_REQUEST,
   CUSTODY_REJECTED,
+  CUSTODY_COUNTED,
+  RETURN_REQUEST,
+  RETURN_REJECTED,
+  INVOICE_SHORT,
+  INVOICE_COVERED,
 ] as const;
 type NotificationType = DocumentType | (typeof EXTRA_TYPES)[number];
 
@@ -63,7 +79,7 @@ const NotificationModel = model(
       actor: { type: refSchema, default: null }, // null for stock alerts
       party: { type: refSchema, default: null }, // customer, rep, supplier, or product
       amount: { type: Number, default: null },
-      quantity: { type: Number, default: null }, // stock alerts: total left
+      quantity: { type: Number, default: null }, // stock alerts: total left; INVOICE_SHORT / COVERED: still missing
       expiryDate: { type: Date, default: null }, // EXPIRY_SOON
       dueDate: { type: Date, default: null }, // CHEQUE_DUE / SUPPLIER_CHEQUE_DUE
       readAt: { type: Date, default: null },

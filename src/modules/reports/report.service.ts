@@ -32,6 +32,7 @@ function sumLines(
   groupBy: GroupBy,
   repField: string,
 ) {
+  const units = { $add: ['$items.quantity', { $ifNull: ['$items.bonusQuantity', 0] }] };
   const key = {
     product: '$items.product',
     governorate: '$customer.governorate',
@@ -95,9 +96,9 @@ function sumLines(
     $group: {
       _id: key,
       name: { $first: '$items.name' },
-      quantity: { $sum: '$items.quantity' },
+      quantity: { $sum: units },
       amount: { $sum: '$items.total' },
-      cost: { $sum: { $multiply: ['$items.quantity', { $ifNull: ['$unitCost', 0] }] } },
+      cost: { $sum: { $multiply: [units, { $ifNull: ['$items.unitCost', 0] }] } },
       costMissing: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$unitCost', null] }, null] }, 1, 0] } },
       docs: { $addToSet: '$_id' },
     },

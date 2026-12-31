@@ -14,6 +14,7 @@ export const createInvoiceSchema = z
         z.object({
           productId: objectId,
           quantity: z.number().int().positive(),
+          bonusQuantity: z.number().int().nonnegative().default(0),
           // Omitted = the product's sale price. Anyone may sell at any price.
           unitPrice: z.number().nonnegative().optional(),
           // Omitted = the customer's discount. A rep can't go above it.
@@ -25,6 +26,8 @@ export const createInvoiceSchema = z
         (items) => new Set(items.map((i) => i.productId)).size === items.length,
         'Duplicate product',
       ),
+    // The seller saw "not available" and went on: what's missing is recorded on the invoice.
+    allowShort: z.boolean().default(false),
     paidAmount: z.number().nonnegative().default(0),
     paymentMethod: z.enum(PaymentMethod).nullish(),
     chequeNumber: z.string().trim().max(40).nullish(),

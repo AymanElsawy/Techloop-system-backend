@@ -22,6 +22,7 @@ export enum AuditEntity {
   SUPPLIER = 'SUPPLIER',
   PRODUCT = 'PRODUCT',
   USER = 'USER',
+  COMMISSION = 'COMMISSION',
 }
 
 /**
@@ -81,7 +82,7 @@ const FIELD_LABELS: Record<string, string> = {
   creditLimit: 'حد الائتمان',
   paymentTermDays: 'مدة السداد (يوم)',
   discountPercent: 'نسبة الخصم %',
-  price: 'سعر البيع',
+  price: 'سعر الليستة',
   lastCost: 'سعر الشراء',
   supplier: 'المورد',
   unit: 'الوحدة',
@@ -94,10 +95,9 @@ const FIELD_LABELS: Record<string, string> = {
   collectionTarget: 'تارجت التحصيل الشهري',
   yearlySalesTarget: 'تارجت المبيعات السنوي',
   yearlyCollectionTarget: 'تارجت التحصيل السنوي',
-  salesCommissionRate: 'عمولة المبيعات %',
-  collectionCommissionRate: 'عمولة التحصيل %',
   isActive: 'الحالة',
   chequeStatus: 'حالة الشيك',
+  attachments: 'المرفقات',
   // Nightly balance check (actor = the system).
   balance: 'الرصيد',
   pendingPayments: 'مع المندوب',

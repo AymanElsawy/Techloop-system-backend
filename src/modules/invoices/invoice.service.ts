@@ -15,12 +15,20 @@ import type { UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
 import { AppError } from '../../utils/api-response.js';
 import { assertLinkableVisit } from '../visits/visit.service.js';
-import { logSale, returnSale, takeForSale } from '../inventory/inventory.service.js';
+import {
+  assertWarehouseAccess,
+  coverShort,
+  logSale,
+  returnSale,
+  takeForSale,
+} from '../inventory/inventory.service.js';
+import { StockModel } from '../inventory/inventory.model.js';
 import { MovementType } from '../inventory/inventory.types.js';
 import { ReturnModel, ReturnStatus } from '../returns/return.model.js';
-import { notify } from '../notifications/notification.service.js';
+import { INVOICE_COVERED, INVOICE_SHORT, notify } from '../notifications/notification.service.js';
 import { DocumentType } from '../documents/documents.routes.js';
 import { AuditAction, AuditEntity, audit } from '../audit/audit.service.js';
+import { removeAttachment } from '../audit/remove-attachment.js';
 
 const isManager = (actor: UserDocument) =>
   actor.role === UserRole.OWNER || actor.role === UserRole.ADMIN;
@@ -58,7 +66,7 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
 
   // The seller sets each line's price (defaults to the product's sale price). A rep's discount is capped at the customer's.
   const maxDiscount = isManager(actor) ? 100 : (customer.discountPercent ?? 0);
-  const items = input.items.map(({ productId, quantity, unitPrice, discountPercent }) => {
+  const items = input.items.map(({ productId, quantity, bonusQuantity, unitPrice, discountPercent }) => {
     const p = byId.get(productId)!;
     const discount = discountPercent ?? customer.discountPercent ?? 0;
     const price = round2(unitPrice ?? p.price);
@@ -69,9 +77,11 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
       name: p.name,
       unit: p.unit,
       unitPrice: price,
+      listPrice: p.price,
       unitCost: p.avgCost ?? p.lastCost ?? null,
       discountPercent: discount,
       quantity,
+      bonusQuantity,
       total: round2(price * quantity * (1 - discount / 100)),
     };
   });
@@ -91,6 +101,12 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
 
   // A rep can't take the customer over the credit limit; a paid-down invoice is always fine.
   const debtAfter = round2(previousDebt + total - paidAmount);
+  // Until management approves the customer, a rep only sells fully paid, without cheques.
+  if (!isManager(actor) && customer.status === CustomerStatus.PENDING) {
+    const cheque = paidAmount > 0 && input.paymentMethod === PaymentMethod.CHEQUE;
+    if (debtAfter > previousDebt || cheque)
+      throw new AppError(400, 'Customer is not approved yet: full payment only, no cheques');
+  }
   const limit = customer.creditLimit;
   if (!isManager(actor) && limit != null && debtAfter > limit && debtAfter > previousDebt) {
     throw new AppError(400, `Credit limit exceeded (${limit})`);
@@ -102,11 +118,15 @@ export async function createInvoice(input: CreateInvoiceInput, actor: UserDocume
   }
 
   const sale = await takeForSale(
-    items.map((i) => ({ product: i.product, name: i.name, quantity: i.quantity })),
+    items.map((i) => ({ product: i.product, name: i.name, quantity: i.quantity + i.bonusQuantity })),
     input.warehouseId,
     actor,
+    input.allowShort,
   );
-  items.forEach((item, idx) => Object.assign(item, { fromCustody: sale.items[idx]!.fromCustody }));
+  items.forEach((item, idx) => {
+    const { fromCustody, short } = sale.items[idx]!;
+    Object.assign(item, { fromCustody, shortQuantity: short });
+  });
 
   const isCheque = paidAmount > 0 && input.paymentMethod === PaymentMethod.CHEQUE;
   const invoice = await InvoiceModel.create({
@@ -146,9 +166,12 @@ async function notifyInvoice<T extends InstanceType<typeof InvoiceModel>>(
   actor: UserDocument,
   cancelled = false,
 ) {
+  const short = invoice.items.reduce((sum, i) => sum + (i.shortQuantity ?? 0), 0);
   await notify(
     {
-      type: DocumentType.SALE,
+      ...(short > 0 && !cancelled
+        ? { type: INVOICE_SHORT, quantity: short }
+        : { type: DocumentType.SALE }),
       cancelled,
       docId: invoice.id,
       number: invoice.invoiceNumber,
@@ -170,6 +193,104 @@ export function listInvoices({ customerId, visitId }: ListInvoicesFilters, actor
     .populate(withRefs);
 }
 
+/** What a warehouse rep gets of an invoice to hand its goods over: no prices, payments or customer details. */
+function warehouseView(invoice: {
+  id?: string;
+  invoiceNumber: string;
+  customer: unknown;
+  createdBy: unknown;
+  warehouse: unknown;
+  status: string;
+  createdAt: Date;
+  items: {
+    product: unknown;
+    name: string;
+    unit?: string | null;
+    quantity: number;
+    bonusQuantity?: number | null;
+    shortQuantity?: number | null;
+    available?: number;
+  }[];
+}) {
+  const { id, invoiceNumber, createdBy, warehouse, status, createdAt } = invoice;
+  const customer = invoice.customer as { id: string; name: string };
+  return {
+    id,
+    invoiceNumber,
+    customer: { id: customer.id, name: customer.name },
+    createdBy,
+    warehouse,
+    status,
+    createdAt,
+    items: invoice.items.map((i) => ({
+      product: i.product,
+      name: i.name,
+      unit: i.unit,
+      quantity: i.quantity,
+      bonusQuantity: i.bonusQuantity,
+      shortQuantity: i.shortQuantity,
+      available: i.available,
+    })),
+  };
+}
+
+/**
+ * Invoices with goods not handed over yet, oldest first; `available` = in the invoice's warehouse
+ * now. A warehouse rep only gets their warehouse's.
+ */
+export async function listShortInvoices(actor: UserDocument) {
+  const isWarehouseRep = actor.role === UserRole.WAREHOUSE_REP;
+  if (isWarehouseRep && !actor.warehouse) return [];
+  const invoices = await InvoiceModel.find({
+    status: InvoiceStatus.ACTIVE,
+    'items.shortQuantity': { $gt: 0 },
+    ...(isWarehouseRep && { warehouse: actor.warehouse }),
+  })
+    .sort({ createdAt: 1 })
+    .populate(withRefs);
+  const stock = await StockModel.find({
+    rep: null,
+    warehouse: { $in: invoices.map((i) => i.warehouse._id) },
+    product: { $in: invoices.flatMap((i) => i.items.map((l) => l.product)) },
+  });
+  const onHand = new Map(stock.map((s) => [`${s.warehouse}:${s.product}`, s.quantity]));
+  return invoices.map((invoice) => {
+    const json = invoice.toJSON();
+    const full = {
+      ...json,
+      items: json.items.map((i) => ({
+        ...i,
+        available: onHand.get(`${invoice.warehouse._id}:${i.product}`) ?? 0,
+      })),
+    };
+    return isWarehouseRep ? warehouseView(full) : full;
+  });
+}
+
+/** تغطية فاتورة (managers, and the warehouse rep of its warehouse): hands over what its warehouse has now of the missing goods. */
+export async function coverInvoice(id: string, actor: UserDocument) {
+  const invoice = await InvoiceModel.findById(id);
+  if (!invoice) throw new AppError(404, 'Invoice not found');
+  assertWarehouseAccess(actor, invoice.warehouse);
+  if (invoice.status !== InvoiceStatus.ACTIVE) throw new AppError(400, 'Invoice is cancelled');
+  if (!invoice.items.some((i) => (i.shortQuantity ?? 0) > 0))
+    throw new AppError(400, 'Invoice has no missing quantity');
+  await coverShort(invoice, actor);
+  const covered = (await InvoiceModel.findById(id).populate(withRefs))!;
+  await notify(
+    {
+      type: INVOICE_COVERED,
+      docId: covered.id,
+      number: covered.invoiceNumber,
+      party: covered.customer,
+      quantity: covered.items.reduce((sum, i) => sum + (i.shortQuantity ?? 0), 0),
+    },
+    actor,
+    invoice.createdBy,
+  );
+  return actor.role === UserRole.WAREHOUSE_REP ? warehouseView(covered.toJSON()) : covered;
+}
+
 export async function getInvoiceById(id: string, actor: UserDocument) {
   const invoice = await InvoiceModel.findOne({ _id: id, ...visibility(actor) }).populate(withRefs);
   if (!invoice) throw new AppError(404, 'Invoice not found');
@@ -177,26 +298,35 @@ export async function getInvoiceById(id: string, actor: UserDocument) {
 }
 
 export async function cancelInvoice(id: string, reason: string, actor: UserDocument) {
-  const invoice = await getInvoiceById(id, actor);
-  if (invoice.status === InvoiceStatus.CANCELLED)
-    throw new AppError(400, 'Invoice is already cancelled');
-  if (await ReturnModel.exists({ invoice: invoice._id, status: ReturnStatus.ACTIVE }))
+  const { _id } = await getInvoiceById(id, actor);
+  if (
+    await ReturnModel.exists({
+      invoice: _id,
+      status: { $in: [ReturnStatus.ACTIVE, ReturnStatus.PENDING] },
+    })
+  )
     throw new AppError(400, 'Cancel the returns of this invoice first');
 
-  invoice.set({
-    status: InvoiceStatus.CANCELLED,
-    cancelReason: reason,
-    cancelledBy: actor._id,
-    cancelledAt: new Date(),
-  });
-  await invoice.save();
+  // Claimed atomically: a second cancel, or goods covering this invoice right now, can't make what
+  // goes back differ from what went out.
+  const invoice = await InvoiceModel.findOneAndUpdate(
+    { _id, status: InvoiceStatus.ACTIVE },
+    {
+      status: InvoiceStatus.CANCELLED,
+      cancelReason: reason,
+      cancelledBy: actor._id,
+      cancelledAt: new Date(),
+    },
+    { returnDocument: 'after' },
+  ).populate(withRefs);
+  if (!invoice) throw new AppError(400, 'Invoice is already cancelled');
   const sale = {
     warehouse: invoice.warehouse._id,
     rep: invoice.rep ?? null,
     items: invoice.items.map((i) => ({
       product: i.product,
       name: i.name,
-      quantity: i.quantity,
+      quantity: i.quantity + (i.bonusQuantity ?? 0) - (i.shortQuantity ?? 0), // only what went out
       fromCustody: i.fromCustody ?? 0,
     })),
   };
@@ -230,6 +360,19 @@ export async function addAttachment(
   });
   await invoice.save();
   return invoice.populate(withRefs);
+}
+
+export async function deleteAttachment(id: string, attachmentId: string, actor: UserDocument) {
+  const invoice = await getInvoiceById(id, actor);
+  await removeAttachment(
+    invoice,
+    attachmentId,
+    actor,
+    AuditEntity.INVOICE,
+    invoice.invoiceNumber,
+    invoice.customer,
+  );
+  return invoice;
 }
 
 /** Returns the stored file info for an attachment the actor is allowed to see. */

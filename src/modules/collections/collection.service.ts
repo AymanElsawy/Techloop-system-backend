@@ -12,6 +12,7 @@ import { assertLinkableVisit } from '../visits/visit.service.js';
 import { notify } from '../notifications/notification.service.js';
 import { DocumentType } from '../documents/documents.routes.js';
 import { AuditAction, AuditEntity, audit } from '../audit/audit.service.js';
+import { removeAttachment } from '../audit/remove-attachment.js';
 
 const isManager = (actor: UserDocument) =>
   actor.role === UserRole.OWNER || actor.role === UserRole.ADMIN;
@@ -143,6 +144,19 @@ export async function addAttachment(
   });
   await collection.save();
   return collection.populate(withRefs);
+}
+
+export async function deleteAttachment(id: string, attachmentId: string, actor: UserDocument) {
+  const collection = await getCollectionById(id, actor);
+  await removeAttachment(
+    collection,
+    attachmentId,
+    actor,
+    AuditEntity.COLLECTION,
+    collection.receiptNumber,
+    collection.customer,
+  );
+  return collection;
 }
 
 export async function getAttachment(id: string, attachmentId: string, actor: UserDocument) {

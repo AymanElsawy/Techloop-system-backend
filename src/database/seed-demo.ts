@@ -166,8 +166,6 @@ for (let i = 0; i < 20; i++) {
     collectionTarget: kind === 0 || kind === 2 ? int(4, 9) * 10_000 : null,
     yearlySalesTarget: kind === 1 || kind === 2 ? int(8, 14) * 100_000 : null,
     yearlyCollectionTarget: kind === 1 ? int(6, 10) * 100_000 : null,
-    salesCommissionRate: kind === 3 ? 0 : pick([1, 1.5, 2, 2.5]),
-    collectionCommissionRate: kind === 3 ? 0 : pick([0.5, 1]),
   });
   reps.push({ id: u.id, name: u.name, username, region, seq: 0, rseq: 0 });
 }
@@ -330,7 +328,7 @@ async function repSale(rep: Rep, customer: (typeof customers)[number], visitId?:
     return await api(rep.s!, 'POST', '/invoices', body);
   } catch (err) {
     const msg = (err as Error).message;
-    if (!/Credit limit|overdue/i.test(msg)) {
+    if (!/Credit limit|overdue|not approved/i.test(msg)) {
       log.skipped.push(`sale ${rep.username}: ${msg}`);
       return null;
     }
@@ -403,19 +401,25 @@ async function repDay(rep: Rep, futureVisit: boolean) {
 }
 
 /** A customer return on one of the rep's recent invoices (partial or the whole line). */
-async function repReturn(rep: Rep) {
+async function repReturn(rep: Rep, approve = true) {
   const invoices = await api<any[]>(rep.s!, 'GET', '/invoices');
   const inv = invoices.find((i) => i.status === 'ACTIVE' && i.items.length);
   if (!inv) return null;
   const line = pick(inv.items as any[]);
   const productId = line.product?.id ?? line.product;
-  return attempt(`return ${rep.username}`, () =>
+  const created = await attempt(`return ${rep.username}`, () =>
     api(rep.s!, 'POST', '/returns', {
       invoiceId: inv.id,
       items: [{ productId, quantity: chance(0.5) ? line.quantity : Math.max(1, Math.floor(line.quantity / 2)) }],
       notes: pick(['عبوات تالفة', 'العميل طلب كمية زيادة', 'قرب ميعاد الصلاحية']),
     }),
   );
+  if (created && approve) {
+    return attempt(`approve return ${created.number}`, () =>
+      api(owner, 'PATCH', `/returns/${created.id}/approve`),
+    );
+  }
+  return created;
 }
 
 // Day -110: opening purchases into every warehouse, the same products from different suppliers
@@ -585,6 +589,10 @@ await day(0, 0, async () => {
     await attempt(`planned visit ${rep.username}`, () =>
       api(rep.s!, 'POST', '/visits', { customerId: pick(regionCustomers(rep.region)).id, purpose: pick(['SALE', 'COLLECTION', 'FOLLOW_UP']), scheduledAt: new Date(Date.now() + DAY).toISOString() }),
     );
+  }
+  // Leave one pending return so it shows up in the demo dashboard and notifications.
+  for (const rep of reps) {
+    if (await repReturn(rep, false)) break;
   }
 });
 

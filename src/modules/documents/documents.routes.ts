@@ -42,7 +42,7 @@ type DocumentRow = {
   by: Ref;
   amount: number | null; // money; null for custody moves
   quantity: number | null; // custody moves
-  status: 'ACTIVE' | 'CANCELLED';
+  status: 'ACTIVE' | 'CANCELLED' | 'PENDING' | 'REJECTED';
 };
 
 const ref = (doc: unknown): Ref => {

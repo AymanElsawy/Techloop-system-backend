@@ -11,6 +11,8 @@ userRoutes.use(authenticate, authorize(UserRole.OWNER, UserRole.ADMIN));
 userRoutes.post('/', userController.create);
 userRoutes.get('/', userController.list);
 userRoutes.get('/targets', userController.targets);
+userRoutes.post('/targets/:id/closings', userController.closeCommission);
+userRoutes.post('/targets/closings/:id/cancel', userController.cancelClosing);
 userRoutes.get('/targets/:id', userController.repTargets);
 userRoutes.get('/:id', userController.getById);
 userRoutes.patch('/:id', userController.update);

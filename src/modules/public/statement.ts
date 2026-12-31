@@ -48,7 +48,7 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
 type Line = {
   date: Date;
   kind: 'purchase' | 'payment' | 'return';
-  items: { name: string; quantity: number; price: number; total: number }[];
+  items: { name: string; quantity: number; price: number; total: number; short?: number }[];
   total: number | null;
   paid: number | null;
   remaining: number | null;
@@ -98,6 +98,7 @@ async function customerLines(customer: Types.ObjectId) {
         quantity: i.quantity,
         price: i.unitPrice,
         total: i.total,
+        short: i.shortQuantity ?? 0,
       })),
       total: inv.total,
       paid: round2(inv.paidAmount - oldDebt),
@@ -353,8 +354,10 @@ const PAGE = `<!doctype html>
       tr.append(el('td', 'num', new Date(l.date).toLocaleDateString('ar-EG', { dateStyle: 'medium' })));
       const what = el('td');
       what.append(el('span', 'tag ' + l.kind, TAGS[l.kind]));
-      for (const i of l.items)
+      for (const i of l.items) {
         what.append(el('div', 'item', i.name + ' — ' + i.quantity.toLocaleString('ar-EG') + ' × ' + money(i.price)));
+        if (i.short > 0) what.append(el('div', 'small', 'لسه ' + i.short.toLocaleString('ar-EG') + ' ماتسلموش'));
+      }
       if (l.note) what.append(el('div', 'small', l.note));
       tr.append(what, num(l.kind === 'return' ? -l.total : l.total), num(l.paid), num(l.remaining));
       return tr;

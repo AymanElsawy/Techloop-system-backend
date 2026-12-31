@@ -22,3 +22,4 @@ collectionRoutes.post(
   collectionController.uploadAttachment,
 );
 collectionRoutes.get('/:id/attachments/:attachmentId', collectionController.downloadAttachment);
+collectionRoutes.delete('/:id/attachments/:attachmentId', collectionController.deleteAttachment);

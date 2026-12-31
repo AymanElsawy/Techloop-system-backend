@@ -17,14 +17,11 @@ const userSchema = new Schema(
     governorates: { type: [{ type: String, enum: GOVERNORATES }], default: [] },
     // Sales rep's warehouse: the rep's custody is issued from it and invoices draw on it.
     warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse', default: null },
-    // Sales rep's monthly and yearly targets (EGP, null = none; either, both or neither)
-    // and commission rates (% of net sales / collected).
+    // Sales rep's monthly and yearly targets (EGP, null = none; either, both or neither).
     salesTarget: { type: Number, default: null, min: 0 },
     collectionTarget: { type: Number, default: null, min: 0 },
     yearlySalesTarget: { type: Number, default: null, min: 0 },
     yearlyCollectionTarget: { type: Number, default: null, min: 0 },
-    salesCommissionRate: { type: Number, default: 0, min: 0, max: 100 },
-    collectionCommissionRate: { type: Number, default: 0, min: 0, max: 100 },
     lastLoginAt: { type: Date },
   },
   {

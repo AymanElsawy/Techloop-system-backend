@@ -9,12 +9,18 @@ const itemSchema = new Schema(
     name: { type: String, required: true },
     unit: { type: String, default: null },
     unitPrice: { type: Number, required: true },
+    // List price (product.price) at sale time; null on old invoices.
+    listPrice: { type: Number, default: null },
     // Average purchase price at sale time, for profit reports; null on old invoices / never-bought products.
     unitCost: { type: Number, default: null },
     discountPercent: { type: Number, default: 0 }, // total = unitPrice × quantity − this %
     quantity: { type: Number, required: true },
+    bonusQuantity: { type: Number, default: 0 },
     total: { type: Number, required: true },
-    fromCustody: { type: Number, default: 0 }, // taken from the rep's custody; the rest from the warehouse
+    // Of quantity + bonusQuantity: taken from the rep's custody, and not handed over yet (sold while
+    // unavailable, until it is covered from the warehouse). The rest came from the warehouse.
+    fromCustody: { type: Number, default: 0 },
+    shortQuantity: { type: Number, default: 0 },
   },
   { _id: false },
 );
@@ -35,6 +41,13 @@ export function serializeAttachments(ret: Record<string, unknown>) {
     a.id = String(a._id);
     delete a._id;
     delete a.fileName;
+  }
+}
+
+/** toJSON helper shared with returns: never expose purchase cost in API responses. */
+export function stripItemCosts(ret: Record<string, unknown>) {
+  for (const item of (ret.items as Record<string, unknown>[]) ?? []) {
+    delete item.unitCost;
   }
 }
 
@@ -77,6 +90,7 @@ const invoiceSchema = new Schema(
         delete ret._id;
         delete ret.__v;
         serializeAttachments(ret);
+        stripItemCosts(ret);
         return ret;
       },
     },

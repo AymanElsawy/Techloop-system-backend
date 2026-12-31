@@ -15,6 +15,8 @@ import type {
 } from './inventory.validation.js';
 import { supplierKey } from './inventory.validation.js';
 import { ProductModel } from '../products/product.model.js';
+import { InvoiceModel } from '../invoices/invoice.model.js';
+import { InvoiceStatus } from '../invoices/invoice.types.js';
 import { SupplierModel } from '../suppliers/supplier.model.js';
 import { UserModel, type UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
@@ -26,6 +28,7 @@ import {
 } from '../suppliers/supplier.service.js';
 import { syncSupplierDebt } from '../suppliers/supplier-balance.js';
 import {
+  CUSTODY_COUNTED,
   LOW_STOCK,
   STOCK_ADDED,
   STOCK_RETURNED,
@@ -163,15 +166,17 @@ export async function getWarehouseDetails(id: string, actor: UserDocument) {
   const reps = await UserModel.find({ role: UserRole.SALES_REP, warehouse: warehouse._id })
     .select('name username isActive')
     .sort({ name: 1 });
-  const [stock, custody] = await Promise.all([
+  const [stock, products, custody] = await Promise.all([
     StockModel.find({ ...mainOf(warehouse._id), quantity: { $gt: 0 } }).populate(productRef),
+    warehouseProducts(warehouse._id),
     StockModel.find({ rep: { $in: reps.map((r) => r._id) }, quantity: { $gt: 0 } }).populate(
       productRef,
     ),
   ]);
   return {
     warehouse,
-    stock,
+    stock, // what's there, e.g. to issue from
+    products, // the whole list, to show
     reps: reps.map((rep) => ({
       rep,
       custody: custody.filter((c) => String(c.rep) === rep.id),
@@ -210,6 +215,114 @@ function logMovement(
         );
       return movement.populate(movementRefs);
     });
+}
+
+/** What active invoices still miss (`shortQuantity`) per product, from one warehouse or from all. */
+export async function neededByProduct(warehouse?: Id) {
+  const rows = await InvoiceModel.aggregate<{ _id: Id; total: number }>([
+    {
+      $match: {
+        status: InvoiceStatus.ACTIVE,
+        'items.shortQuantity': { $gt: 0 },
+        ...(warehouse && { warehouse }),
+      },
+    },
+    { $unwind: '$items' },
+    { $group: { _id: '$items.product', total: { $sum: '$items.shortQuantity' } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.total]));
+}
+
+/**
+ * Every active product with its quantity in this warehouse (0 if none) and what invoices sold from
+ * it still miss. A stopped product only shows while it has either.
+ */
+async function warehouseProducts(warehouse: Id) {
+  const [stock, needed] = await Promise.all([
+    StockModel.find({ ...mainOf(warehouse), quantity: { $gt: 0 } }),
+    neededByProduct(warehouse),
+  ]);
+  const onHand = new Map(stock.map((s) => [String(s.product), s.quantity]));
+  const products = await ProductModel.find({
+    $or: [{ isActive: true }, { _id: { $in: [...onHand.keys(), ...needed.keys()] } }],
+  })
+    .select(productRef.select)
+    .sort({ name: 1 });
+  return products.map((product) => ({
+    id: product.id as string,
+    product,
+    quantity: onHand.get(product.id as string) ?? 0,
+    needed: needed.get(product.id as string) ?? 0,
+  }));
+}
+
+/**
+ * تغطية فاتورة: hands what the warehouse has now to one invoice sold from it while the goods were
+ * unavailable (`shortQuantity`). Covers what it can; the rest keeps waiting.
+ */
+export async function coverShort(
+  invoice: {
+    _id: Id;
+    warehouse: Id;
+    rep?: Id | null;
+    items: { product: Id; name: string; shortQuantity?: number | null }[];
+  },
+  actor: UserDocument,
+) {
+  const { _id, warehouse, rep } = invoice;
+  const covered: LineItem[] = [];
+  try {
+    for (const { product, name, shortQuantity } of invoice.items) {
+      if (!shortQuantity) continue;
+      const quantity = await coverLine(_id, product, warehouse);
+      if (quantity) covered.push({ product, name, quantity });
+    }
+  } finally {
+    // Even if a later line fails, what already left the stock is logged.
+    if (covered.length)
+      await logMovement(MovementType.SALE, { warehouse, rep, invoice: _id }, covered, actor);
+  }
+  if (!covered.length) throw new AppError(400, 'Not enough stock to cover this invoice');
+}
+
+/** Covers what it can of one invoice line; returns the quantity taken out of the main stock. */
+async function coverLine(invoiceId: Id, product: Id, warehouse: Id) {
+  const main = mainOf(warehouse);
+  // Someone else may sell the stock, cover or cancel the invoice in between: read again and retry.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const [invoice, stock, cost] = await Promise.all([
+      InvoiceModel.findOne({ _id: invoiceId, status: InvoiceStatus.ACTIVE }),
+      StockModel.findOne({ ...main, product }),
+      ProductModel.findById(product).select('avgCost lastCost'),
+    ]);
+    const line = invoice?.items.find((i) => i.product.equals(product));
+    const short = line?.shortQuantity ?? 0;
+    const quantity = Math.min(short, stock?.quantity ?? 0);
+    if (!line || quantity <= 0) return 0;
+    if (!(await take(main, product, quantity))) continue;
+
+    // The covered units cost what the product costs now, the rest what they did at sale time.
+    const avg = cost?.avgCost ?? cost?.lastCost ?? null;
+    const units = line.quantity + (line.bonusQuantity ?? 0);
+    const unitCost =
+      avg == null
+        ? line.unitCost
+        : round2(((line.unitCost ?? avg) * (units - quantity) + avg * quantity) / units);
+    const res = await InvoiceModel.updateOne(
+      {
+        _id: invoiceId,
+        status: InvoiceStatus.ACTIVE,
+        items: { $elemMatch: { product, shortQuantity: short } },
+      },
+      { $inc: { 'items.$.shortQuantity': -quantity }, $set: { 'items.$.unitCost': unitCost } },
+    ).catch(async (err: unknown) => {
+      await put(main, product, quantity);
+      throw err;
+    });
+    if (res.modifiedCount === 1) return quantity;
+    await put(main, product, quantity);
+  }
+  return 0;
 }
 
 /**
@@ -560,16 +673,20 @@ export async function returnFromRep(id: string, input: TransferInput, actor: Use
 }
 
 /**
- * تسوية جرد (managers): the counted quantity replaces the warehouse's main stock; the movement
- * records the signed difference per product with the reason. Average cost doesn't change.
+ * تسوية جرد (managers): the counted quantity replaces the warehouse's main stock, or with `repId`
+ * that rep's custody (main stock untouched, even if the rep or warehouse is stopped). The movement
+ * records the signed difference per product with the reason. Average cost doesn't change, and a
+ * shortage is only recorded: nothing is charged to the rep.
  */
 export async function adjustStock(id: string, input: AdjustInput, actor: UserDocument) {
-  const warehouse = await findActiveWarehouse(id);
+  const warehouse = await (input.repId ? findWarehouse(id) : findActiveWarehouse(id));
+  const rep = input.repId ? await findRepOf(warehouse._id, input.repId) : null;
+  const location = rep ? custodyOf(rep._id) : mainOf(warehouse._id);
   const lines = await toLineItems(
     input.items.map((i) => ({ productId: i.productId, quantity: 1 })),
   );
   const current = await StockModel.find({
-    ...mainOf(warehouse._id),
+    ...location,
     product: { $in: lines.map((l) => l.product) },
   });
   const onHand = new Map(current.map((s) => [String(s.product), s.quantity]));
@@ -584,18 +701,25 @@ export async function adjustStock(id: string, input: AdjustInput, actor: UserDoc
   const shortage = diffs
     .filter((d) => d.quantity < 0)
     .map((d) => ({ ...d, quantity: -d.quantity }));
-  await moveItems(mainOf(warehouse._id), null, shortage); // a sale in between makes this fail, not go negative
+  await moveItems(location, null, shortage); // a sale in between makes this fail, not go negative
   await moveItems(
     null,
-    mainOf(warehouse._id),
+    location,
     diffs.filter((d) => d.quantity > 0),
   );
   const movement = await logMovement(
     MovementType.ADJUST,
-    { warehouse: warehouse._id, notes: input.reason },
+    { warehouse: warehouse._id, rep: rep?._id ?? null, notes: input.reason },
     diffs,
     actor,
   );
+  if (rep)
+    await notify(
+      { type: CUSTODY_COUNTED, docId: movement.id, number: movement.number },
+      actor,
+      rep._id,
+      false,
+    );
   if (shortage.length)
     await alertLowStock(shortage).catch((err: unknown) =>
       console.error('Low-stock alert failed', err),
@@ -650,13 +774,14 @@ export function listMovements(
 /** A rep's custody plus the main stock of the warehouse they sell from. */
 export async function getMyStock(actor: UserDocument) {
   const warehouse = actor.warehouse ? await WarehouseModel.findById(actor.warehouse) : null;
-  const [custody, warehouseStock] = await Promise.all([
+  const [custody, warehouseStock, products] = await Promise.all([
     StockModel.find({ ...custodyOf(actor._id), quantity: { $gt: 0 } }).populate(productRef),
     warehouse
       ? StockModel.find({ ...mainOf(warehouse._id), quantity: { $gt: 0 } }).populate(productRef)
       : [],
+    warehouse ? warehouseProducts(warehouse._id) : [],
   ]);
-  return { warehouse, custody, warehouseStock };
+  return { warehouse, custody, warehouseStock, products };
 }
 
 // ---------- invoices ----------
@@ -664,12 +789,14 @@ export async function getMyStock(actor: UserDocument) {
 /**
  * Takes sold items out of stock. A rep sells from their custody first; the rest comes from
  * the main stock of the rep's warehouse. A manager sells from the warehouse they pick.
- * Returns where each item came from, so a cancel can put it back.
+ * With `allowShort` what isn't available is left out (`short`) instead of failing the sale.
+ * Returns what went out (`quantity`) and where it came from, so a cancel can put it back.
  */
 export async function takeForSale(
   items: LineItem[],
   warehouseId: string | null | undefined,
   actor: UserDocument,
+  allowShort: boolean,
 ) {
   const rep = isManager(actor) ? null : actor._id;
   const whId = rep ? actor.warehouse : warehouseId;
@@ -677,13 +804,22 @@ export async function takeForSale(
     throw new AppError(400, rep ? 'No warehouse is assigned to you' : 'Warehouse is required');
   const warehouse = await findActiveWarehouse(whId);
 
-  const custody = rep
-    ? await StockModel.find({ ...custodyOf(rep), product: { $in: items.map((i) => i.product) } })
-    : [];
-  const inCustody = new Map(custody.map((s) => [String(s.product), s.quantity]));
+  const onHand = async (location: Location) => {
+    const rows = await StockModel.find({
+      ...location,
+      product: { $in: items.map((i) => i.product) },
+    });
+    return new Map(rows.map((s) => [String(s.product), s.quantity]));
+  };
+  const inCustody = rep ? await onHand(custodyOf(rep)) : null;
+  const inWarehouse = allowShort ? await onHand(mainOf(warehouse._id)) : null;
   const split = items.map((i) => {
-    const fromCustody = Math.min(inCustody.get(String(i.product)) ?? 0, i.quantity);
-    return { ...i, fromCustody };
+    const id = String(i.product);
+    const fromCustody = Math.min(inCustody?.get(id) ?? 0, i.quantity);
+    const short = inWarehouse
+      ? Math.max(i.quantity - fromCustody - (inWarehouse.get(id) ?? 0), 0)
+      : 0;
+    return { ...i, quantity: i.quantity - short, fromCustody, short };
   });
 
   const custodyPart = split
@@ -728,7 +864,8 @@ export function logSale(
   sale: SaleSource & { invoice: Id },
   actor: UserDocument,
 ) {
-  return logMovement(type, sale, sale.items, actor);
+  const items = sale.items.filter((i) => i.quantity > 0); // a line may be short completely
+  return items.length ? logMovement(type, sale, items, actor) : null;
 }
 
 // ---------- sales returns ----------

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UserRole } from './user.types.js';
 import { GOVERNORATES } from '../customers/customer.types.js';
+import { PaymentMethod } from '../invoices/invoice.types.js';
 
 // OWNER is never assignable through the API; the first owner comes from the seed script.
 const assignableRole = z.enum([UserRole.ADMIN, UserRole.SALES_REP, UserRole.WAREHOUSE_REP]);
@@ -31,8 +32,6 @@ export const createUserSchema = z.object({
   collectionTarget: z.number().min(0).nullish(),
   yearlySalesTarget: z.number().min(0).nullish(),
   yearlyCollectionTarget: z.number().min(0).nullish(),
-  salesCommissionRate: z.number().min(0).max(100).optional(),
-  collectionCommissionRate: z.number().min(0).max(100).optional(),
 });
 
 /** ?month=YYYY-MM or ?year=YYYY (year wins); neither = this month. */
@@ -62,3 +61,13 @@ export const updateStatusSchema = z.object({
 
 export type CreateUserInput = z.infer<typeof createUserSchema>;
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
+
+export const closeCommissionSchema = z.object({
+  year: z.number().int().min(2000).max(9999),
+  salesRate: z.number().min(0).max(100),
+  collectionRate: z.number().min(0).max(100),
+  commission: z.number(),
+  payFrom: z.enum([PaymentMethod.CASH, PaymentMethod.VODAFONE_CASH, PaymentMethod.BANK_TRANSFER]).optional(),
+  endService: z.boolean().optional(),
+});
+export const cancelClosingSchema = z.object({ reason: z.string().trim().min(3).max(500) });

@@ -22,6 +22,14 @@ export async function list(req: Request, res: Response) {
   ok(res, await invoiceService.listInvoices(listInvoicesSchema.parse(req.query), req.user!));
 }
 
+export async function listShort(req: Request, res: Response) {
+  ok(res, await invoiceService.listShortInvoices(req.user!));
+}
+
+export async function cover(req: Request<IdParams>, res: Response) {
+  ok(res, await invoiceService.coverInvoice(req.params.id, req.user!));
+}
+
 export async function getById(req: Request<IdParams>, res: Response) {
   ok(res, await invoiceService.getInvoiceById(req.params.id, req.user!));
 }
@@ -52,4 +60,12 @@ export async function downloadAttachment(
     `inline; filename*=UTF-8''${encodeURIComponent(attachment.originalName)}`,
   );
   res.sendFile(path.join(invoiceUpload.dir, attachment.fileName));
+}
+
+export async function deleteAttachment(
+  req: Request<IdParams & { attachmentId: string }>,
+  res: Response,
+) {
+  const { id, attachmentId } = req.params;
+  ok(res, await invoiceService.deleteAttachment(id, attachmentId, req.user!));
 }

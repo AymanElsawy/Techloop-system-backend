@@ -10,6 +10,7 @@ import { UserRole } from '../users/user.types.js';
 import { AppError } from '../../utils/api-response.js';
 import {
   findActiveWarehouse,
+  neededByProduct,
   receiveStock,
   totalsByProduct,
 } from '../inventory/inventory.service.js';
@@ -56,7 +57,8 @@ export async function createProduct({ stock, ...input }: CreateProductInput, act
 const COST_FIELDS = ['avgCost', 'lastCost', 'lastSupplier', 'lastPurchaseAt', 'supplier'] as const;
 
 /**
- * Adds `quantity` (total stock across every warehouse and rep custody). Managers also get the
+ * Adds `quantity` (total stock across every warehouse and rep custody) and `needed` (what short
+ * invoices still miss of it). Managers also get the
  * purchase costs with the main / last supplier's name; reps never see them.
  */
 async function withQuantity(products: HydratedDocument<Product>[], actor: UserDocument) {
@@ -66,11 +68,15 @@ async function withQuantity(products: HydratedDocument<Product>[], actor: UserDo
       { path: 'lastSupplier', select: 'name' },
       { path: 'supplier', select: 'name' },
     ]);
-  const totals = await totalsByProduct(products.map((p) => p._id));
+  const [totals, needed] = await Promise.all([
+    totalsByProduct(products.map((p) => p._id)),
+    neededByProduct(),
+  ]);
   return products.map((p) => {
     const json: Record<string, unknown> = {
       ...p.toJSON(),
       quantity: totals.get(p.id as string) ?? 0,
+      needed: needed.get(p.id as string) ?? 0,
     };
     if (!manager) for (const f of COST_FIELDS) delete json[f];
     return json as Product & { id: string; quantity: number };

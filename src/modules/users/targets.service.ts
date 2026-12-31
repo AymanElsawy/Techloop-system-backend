@@ -16,6 +16,12 @@ import { cashBoxOf } from '../treasury/treasury.service.js';
 import { VisitModel } from '../visits/visit.model.js';
 import { getMyStock } from '../inventory/inventory.service.js';
 import { AppError } from '../../utils/api-response.js';
+import { PaymentMethod } from '../invoices/invoice.types.js';
+import { createEntry, cancelEntry } from '../treasury/treasury.service.js';
+import { setUserStatus } from './user.service.js';
+import { AuditAction, AuditEntity, audit } from '../audit/audit.service.js';
+import type { UserDocument } from './user.model.js';
+import { CommissionClosingModel } from './commission-closing.model.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const progress = (value: number, target: number | null | undefined) =>
@@ -59,18 +65,20 @@ export async function targetReport(range: Period = {}, repId?: string) {
     $cond: [{ $eq: ['$chequeStatus', ChequeStatus.BOUNCED] }, 0, `$${field}`],
   });
 
-  const [reps, invoices, paid, collections, returns] = await Promise.all([
+  const byRep = repId ? { createdBy: new Types.ObjectId(repId) } : {};
+
+  const [reps, invoices, paid, collections, returns, closingRows] = await Promise.all([
     UserModel.find({ role: UserRole.SALES_REP, ...(repId && { _id: repId }) }).sort({ name: 1 }),
     InvoiceModel.aggregate<Total>([
-      { $match: { status: InvoiceStatus.ACTIVE, createdAt } },
+      { $match: { status: InvoiceStatus.ACTIVE, createdAt, ...byRep } },
       { $group: { _id: '$createdBy', total: { $sum: '$total' } } },
     ]),
     InvoiceModel.aggregate<Total>([
-      { $match: { status: InvoiceStatus.ACTIVE, createdAt } },
+      { $match: { status: InvoiceStatus.ACTIVE, createdAt, ...byRep } },
       { $group: { _id: '$createdBy', total: { $sum: notBounced('paidAmount') } } },
     ]),
     CollectionModel.aggregate<Total>([
-      { $match: { status: CollectionStatus.ACTIVE, createdAt } },
+      { $match: { status: CollectionStatus.ACTIVE, createdAt, ...byRep } },
       { $group: { _id: '$createdBy', total: { $sum: notBounced('amount') } } },
     ]),
     ReturnModel.aggregate<Total>([
@@ -86,6 +94,7 @@ export async function targetReport(range: Period = {}, repId?: string) {
       },
       { $group: { _id: { $first: '$inv.createdBy' }, total: { $sum: '$total' } } },
     ]),
+    yearly ? CommissionClosingModel.find({ year: Number(key), ...(repId && { rep: repId }) }).populate('closedBy', 'name').populate('treasuryEntry', 'status').sort({ seq: 1 }) : Promise.resolve([]),
   ]);
   const [salesBy, paidBy, collectedBy, returnsBy] = [invoices, paid, collections, returns].map(
     byId,
@@ -102,8 +111,10 @@ export async function targetReport(range: Period = {}, repId?: string) {
         const returned = round2(returnsBy.get(rep.id) ?? 0);
         const netSales = round2(sales - returned);
         const collected = round2((paidBy.get(rep.id) ?? 0) + (collectedBy.get(rep.id) ?? 0));
-        const salesCommission = round2((netSales * rep.salesCommissionRate) / 100);
-        const collectionCommission = round2((collected * rep.collectionCommissionRate) / 100);
+        const closings = closingRows.filter((c) => String(c.rep) === rep.id).map((c) => ({ id: c.id, netSales: c.netSales, collected: c.collected, salesRate: c.salesRate, collectionRate: c.collectionRate, commission: c.commission, endsService: c.endsService, paid: !!c.treasuryEntry && (c.treasuryEntry as unknown as { status: string }).status !== TreasuryEntryStatus.CANCELLED, closedBy: { id: String((c.closedBy as unknown as { _id: Types.ObjectId })._id), name: (c.closedBy as unknown as { name: string }).name }, closedAt: c.createdAt }));
+        const closedSales = round2(closings.reduce((s, c) => s + c.netSales, 0));
+        const closedCollected = round2(closings.reduce((s, c) => s + c.collected, 0));
+        const commission = round2(closings.reduce((s, c) => s + c.commission, 0));
         return {
           id: rep.id as string,
           name: rep.name,
@@ -114,21 +125,20 @@ export async function targetReport(range: Period = {}, repId?: string) {
           yearlyCollectionTarget: rep.yearlyCollectionTarget ?? null,
           salesGoal,
           collectionGoal,
-          salesCommissionRate: rep.salesCommissionRate,
-          collectionCommissionRate: rep.collectionCommissionRate,
           sales,
           returns: returned,
           netSales,
           collected,
           salesProgress: progress(netSales, salesGoal),
           collectionProgress: progress(collected, collectionGoal),
-          salesCommission,
-          collectionCommission,
-          commission: round2(salesCommission + collectionCommission),
+          closings,
+          open: { netSales: round2(netSales - closedSales), collected: round2(collected - closedCollected) },
+          closingState: closings.some(c => c.endsService || new Date(c.closedAt).getTime() >= new Date(Number(key) + 1, 0, 1).getTime()) ? ((netSales === closedSales && collected === closedCollected) ? 'CLOSED' : 'CHANGED') : (closings.length ? 'CHANGED' : 'OPEN'),
+          commission,
         };
       })
       // Stopped reps only show up for periods they worked in.
-      .filter((r) => repId || r.isActive || r.sales || r.returns || r.collected),
+      .filter((r) => repId || r.isActive || r.sales || r.returns || r.collected || r.closings.length),
   };
 }
 
@@ -193,4 +203,53 @@ export async function repTargetReport(repId: string, range: Period = {}) {
     cashBox,
     governorates: user.governorates,
   };
+}
+
+export function commissionOf(netSales: number, collected: number, salesRate: number, collectionRate: number) {
+  return round2(netSales * salesRate / 100 + collected * collectionRate / 100);
+}
+
+export type CloseCommissionInput = { year: number; salesRate: number; collectionRate: number; commission: number; payFrom?: PaymentMethod; endService?: boolean };
+export async function closeCommission(repId: string, input: CloseCommissionInput, actor: UserDocument) {
+  const now = new Date();
+  if (input.year > now.getFullYear()) throw new AppError(400, 'Year has not started');
+  if (input.endService && input.year < now.getFullYear()) throw new AppError(400, 'End the service from the current year');
+  const report = await targetReport({ year: String(input.year) }, repId);
+  const row = report.reps[0];
+  if (!row) throw new AppError(404, 'Sales rep not found');
+  if (!input.endService && row.open.netSales === 0 && row.open.collected === 0) throw new AppError(400, 'Nothing to close');
+  const commission = commissionOf(row.open.netSales, row.open.collected, input.salesRate, input.collectionRate);
+  if (commission !== round2(input.commission)) throw new AppError(409, 'Numbers changed, review them again');
+  if (input.payFrom && commission <= 0) throw new AppError(400, 'No commission to pay');
+  const user = await UserModel.findOne({ _id: repId, role: UserRole.SALES_REP });
+  if (!user) throw new AppError(404, 'Sales rep not found');
+  if (input.endService) {
+    const stock = await getMyStock(user);
+    if (stock.custody.some((item) => item.quantity > 0)) throw new AppError(400, 'Rep still holds goods');
+    const box = await cashBoxOf(user._id);
+    if (box.count || box.expenses) throw new AppError(400, 'Rep still holds money');
+  }
+  const last = await CommissionClosingModel.findOne({ rep: repId, year: input.year }).sort({ seq: -1 }).select('seq');
+  const closing = await CommissionClosingModel.create({ rep: repId, year: input.year, seq: (last?.seq ?? 0) + 1, netSales: row.open.netSales, collected: row.open.collected, salesRate: input.salesRate, collectionRate: input.collectionRate, commission, endsService: !!input.endService, closedBy: actor._id });
+  try {
+    if (input.payFrom) {
+      const entry = await createEntry({ type: TreasuryEntryType.EXPENSE, amount: commission, paymentMethod: input.payFrom, category: 'عمولة مندوب', notes: `عمولة ${user.name} ${input.year}` }, actor);
+      closing.treasuryEntry = entry._id;
+      await closing.save();
+    }
+  } catch (error) { await CommissionClosingModel.deleteOne({ _id: closing._id }); throw error; }
+  if (input.endService) await setUserStatus(repId, false, actor);
+  await audit(actor, AuditAction.CREATE, AuditEntity.COMMISSION, { docId: repId, title: `${input.year}${input.endService ? ' · إنهاء خدمة' : ''}`, party: user, amount: commission });
+  return closing;
+}
+export async function cancelClosing(closingId: string, reason: string, actor: UserDocument) {
+  const closing = await CommissionClosingModel.findOneAndDelete({ _id: closingId });
+  if (!closing) throw new AppError(404, 'Closing not found');
+  if (closing.treasuryEntry) {
+    const entry = await TreasuryEntryModel.findById(closing.treasuryEntry).select('status');
+    if (entry?.status === TreasuryEntryStatus.ACTIVE) await cancelEntry(String(closing.treasuryEntry), reason, actor);
+  }
+  const user = await UserModel.findById(closing.rep);
+  await audit(actor, AuditAction.CANCEL, AuditEntity.COMMISSION, { docId: closing.rep, title: String(closing.year), party: user, amount: closing.commission, reason });
+  return { id: closing.id };
 }

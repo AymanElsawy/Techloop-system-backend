@@ -13,12 +13,26 @@ import { StockModel } from '../inventory/inventory.model.js';
 import { totalsByProduct } from '../inventory/inventory.service.js';
 import { cashBoxOf, getSummary } from '../treasury/treasury.service.js';
 import { SupplierModel } from '../suppliers/supplier.model.js';
+import { ReturnModel, ReturnStatus } from '../returns/return.model.js';
 import { UserModel, type UserDocument } from '../users/user.model.js';
 import { UserRole } from '../users/user.types.js';
 import { targetReport } from '../users/targets.service.js';
 
 const isManager = (actor: UserDocument) =>
   actor.role === UserRole.OWNER || actor.role === UserRole.ADMIN;
+
+// Whitelist: a rep never receives commission fields.
+const goals = ({ reps: [r] }: Awaited<ReturnType<typeof targetReport>>) =>
+  r
+    ? {
+        salesGoal: r.salesGoal,
+        netSales: r.netSales,
+        salesProgress: r.salesProgress,
+        collectionGoal: r.collectionGoal,
+        collected: r.collected,
+        collectionProgress: r.collectionProgress,
+      }
+    : null;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -240,21 +254,39 @@ export async function getDashboard(actor: UserDocument) {
   };
 
   if (!manager) {
-    const [pending, custody] = await Promise.all([
+    const isSalesRep = actor.role === UserRole.SALES_REP;
+    const year = String(now.getFullYear());
+    const [pending, custody, monthTargets, yearTargets] = await Promise.all([
       cashBoxOf(actor._id),
       StockModel.aggregate<{ items: number; quantity: number }>([
         { $match: { warehouse: null, rep: actor._id, quantity: { $gt: 0 } } },
         { $group: { _id: null, items: { $sum: 1 }, quantity: { $sum: '$quantity' } } },
       ]),
+      isSalesRep ? targetReport({}, actor.id) : null,
+      isSalesRep ? targetReport({ year }, actor.id) : null,
     ]);
     return {
       ...base,
       cashBox: { total: pending.total, count: pending.count }, // minus the rep's pending expenses
       custody: { items: custody[0]?.items ?? 0, quantity: custody[0]?.quantity ?? 0 },
+      targets:
+        monthTargets && yearTargets
+          ? { month: goals(monthTargets), year: goals(yearTargets) }
+          : null,
     };
   }
 
-  const [treasury, products, totals, reps, [suppliers], targets, yearTargets] = await Promise.all([
+  const [
+    treasury,
+    products,
+    totals,
+    reps,
+    [suppliers],
+    targets,
+    yearTargets,
+    pendingReturns,
+    shortInvoices,
+  ] = await Promise.all([
     getSummary(),
     ProductModel.find({ isActive: true }).select('name unit minQuantity avgCost lastCost'),
     totalsByProduct(),
@@ -265,6 +297,11 @@ export async function getDashboard(actor: UserDocument) {
     ]),
     targetReport(),
     targetReport({ year: String(now.getFullYear()) }),
+    ReturnModel.countDocuments({ status: ReturnStatus.PENDING }),
+    InvoiceModel.countDocuments({
+      status: InvoiceStatus.ACTIVE,
+      'items.shortQuantity': { $gt: 0 },
+    }),
   ]);
   const target = new Map(targets.reps.map((t) => [t.id, t]));
   const yearTarget = new Map(yearTargets.reps.map((t) => [t.id, t]));
@@ -275,6 +312,8 @@ export async function getDashboard(actor: UserDocument) {
   return {
     ...base,
     suppliers: { debt: round2(suppliers?.debt ?? 0), count: suppliers?.count ?? 0 },
+    returns: { pending: pendingReturns },
+    invoices: { short: shortInvoices },
     treasury: {
       total: treasury.total,
       byMethod: treasury.byMethod,
@@ -309,7 +348,6 @@ export async function getDashboard(actor: UserDocument) {
       cashHeld: held.get(rep.id) ?? 0,
       salesProgress: target.get(rep.id)?.salesProgress ?? null,
       collectionProgress: target.get(rep.id)?.collectionProgress ?? null,
-      commission: target.get(rep.id)?.commission ?? 0,
       yearSalesProgress: yearTarget.get(rep.id)?.salesProgress ?? null,
       yearCollectionProgress: yearTarget.get(rep.id)?.collectionProgress ?? null,
     })),

@@ -114,8 +114,10 @@ export const transferSchema = z.object({
   notes: optionalText(500),
 });
 
-// جرد: the quantity actually counted in the warehouse; the server records the difference.
+// جرد: the quantity actually counted; the server records the difference.
 export const adjustSchema = z.object({
+  // Present = counting this rep's custody; absent = counting the warehouse.
+  repId: objectId.optional(),
   items: z
     .array(z.object({ productId: objectId, counted: z.number().int().nonnegative() }))
     .min(1)

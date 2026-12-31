@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
 import * as userService from './user.service.js';
-import { repTargetReport, targetReport } from './targets.service.js';
+import { repTargetReport, targetReport, closeCommission as close, cancelClosing as cancel } from './targets.service.js';
 import {
   createUserSchema,
+  closeCommissionSchema,
+  cancelClosingSchema,
   listUsersSchema,
   periodSchema,
   targetsQuerySchema,
@@ -52,4 +54,12 @@ export async function targets(req: Request, res: Response) {
 
 export async function repTargets(req: Request<IdParams>, res: Response) {
   ok(res, await repTargetReport(req.params.id, periodSchema.parse(req.query)));
+}
+
+export async function closeCommission(req: Request<{ id: string }>, res: Response) {
+  ok(res, await close(req.params.id, closeCommissionSchema.parse(req.body), req.user! ), 201);
+}
+export async function cancelClosing(req: Request<{ id: string }>, res: Response) {
+  const { reason } = cancelClosingSchema.parse(req.body);
+  ok(res, await cancel(req.params.id, reason, req.user!));
 }
